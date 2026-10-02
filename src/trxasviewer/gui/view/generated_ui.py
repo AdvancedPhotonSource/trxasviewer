@@ -599,6 +599,7 @@ class Ui_MainWindow(object):
         self.groupBox_3.setObjectName(u"groupBox_3")
         self.gridLayout_21 = QGridLayout(self.groupBox_3)
         self.gridLayout_21.setObjectName(u"gridLayout_21")
+        self.gridLayout_21.setContentsMargins(2, 2, 2, 2)
         self.comboBox_outlier_method = QComboBox(self.groupBox_3)
         self.comboBox_outlier_method.addItem("")
         self.comboBox_outlier_method.addItem("")
