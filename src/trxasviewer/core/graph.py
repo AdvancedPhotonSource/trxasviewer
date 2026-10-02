@@ -1,6 +1,7 @@
 # Copyright © UChicago Argonne LLC
 # See LICENSE file for details
 import io
+import os
 import shutil
 from collections import deque, defaultdict
 
@@ -13,9 +14,24 @@ from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
 from .fitting import _get_initial_state_indices, find_initial_states, create_initial_state_array  # noqa: F401
 
 
+# A macOS .app launched from Finder/Dock gets launchd's minimal PATH, which
+# lacks Homebrew's bin dirs even when `brew install graphviz` succeeded.
+_EXTRA_DOT_DIRS = ("/opt/homebrew/bin", "/usr/local/bin")
+
+
 def is_graphviz_available():
-    """Whether the Graphviz `dot` executable is discoverable on PATH."""
-    return shutil.which("dot") is not None
+    """Whether the Graphviz `dot` executable is discoverable.
+
+    Checks PATH, then common Homebrew locations. A hit in the latter is
+    prepended to PATH, since the graphviz package invokes `dot` via PATH.
+    """
+    if shutil.which("dot") is not None:
+        return True
+    for folder in _EXTRA_DOT_DIRS:
+        if shutil.which("dot", path=folder) is not None:
+            os.environ["PATH"] = folder + os.pathsep + os.environ.get("PATH", "")
+            return True
+    return False
 
 
 def verify_decay_paths(adj_matrix):

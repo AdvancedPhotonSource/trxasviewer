@@ -90,13 +90,25 @@ def test_draw_graph_file_output(tmp_path, sequential_adj):
 
 
 def test_is_graphviz_available_true_when_dot_on_path(monkeypatch):
-    monkeypatch.setattr(graph.shutil, "which", lambda name: "/usr/bin/dot")
+    monkeypatch.setattr(graph.shutil, "which", lambda name, path=None: "/usr/bin/dot")
     assert is_graphviz_available() is True
 
 
 def test_is_graphviz_available_false_when_dot_missing(monkeypatch):
-    monkeypatch.setattr(graph.shutil, "which", lambda name: None)
+    monkeypatch.setattr(graph.shutil, "which", lambda name, path=None: None)
     assert is_graphviz_available() is False
+
+
+def test_is_graphviz_available_finds_homebrew_dot_off_path(monkeypatch):
+    """A macOS .app launched from Finder gets launchd's minimal PATH, which
+    lacks Homebrew's bin dir; dot there must still be found and made callable."""
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    monkeypatch.setattr(
+        graph.shutil, "which",
+        lambda name, path=None: "/opt/homebrew/bin/dot" if path == "/opt/homebrew/bin" else None,
+    )
+    assert is_graphviz_available() is True
+    assert graph.os.environ["PATH"].split(graph.os.pathsep)[0] == "/opt/homebrew/bin"
 
 
 @pytest.mark.skipif(not is_graphviz_available(), reason="graphviz 'dot' binary not found on PATH")

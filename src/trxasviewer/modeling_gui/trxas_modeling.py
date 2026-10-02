@@ -17,7 +17,7 @@ import psutil
 import pyqtgraph as pg
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
-from PySide6.QtCore import QObject, Qt, QThread, Signal, Slot
+from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtWidgets import (
     QApplication,
     QHeaderView,
@@ -46,6 +46,10 @@ CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
 PGCOLORS = ("r", "b", "k", "m", "g", "m", "y")
 PGSYMBOLS = ("o", "s", "t", "d", "+", "*", "x", "p", "h")
 MAX_STATES = 6  # including ground state
+
+# Graphviz availability is checked once per session (module-level, so reopening
+# the modeler — a new TrXASModeler — doesn't re-check or re-warn).
+_GRAPHVIZ = {"checked": False, "available": False}
 
 logging.basicConfig(
     level=logging.INFO,
@@ -205,8 +209,6 @@ class TrXASModeler(QMainWindow, Ui_MainWindow):
         self.setupUi(self)
         self._init_graph_canvas()
         self._init_state_matrix_tooltips()
-        self._graphviz_checked = False
-        self._graphviz_available = False
         self.setWindowTitle(f"TrXASModeler v{__version__}")
         self.model = TrXASResultTableModel()
         self.tableView.setModel(self.model)
@@ -324,6 +326,8 @@ class TrXASModeler(QMainWindow, Ui_MainWindow):
                     if is_enabled and m < num_states:
                         widget.setEnabled(True)
                     else:
+                        # get_state_mat reads every box, so removed states must be unchecked
+                        widget.setChecked(False)
                         widget.setEnabled(False)
 
         self.draw_graph()
@@ -406,15 +410,16 @@ class TrXASModeler(QMainWindow, Ui_MainWindow):
         Graphviz's layout engine when available and falling back to the
         matplotlib renderer otherwise. Graphviz availability is checked once
         per session; a missing install triggers an instructional dialog only
-        on that first check.
+        on that first check, deferred to the event loop so it never blocks
+        __init__ (which renders the initial diagram).
         """
-        if not self._graphviz_checked:
-            self._graphviz_checked = True
-            self._graphviz_available = is_graphviz_available()
-            if not self._graphviz_available:
-                self._warn_graphviz_missing()
+        if not _GRAPHVIZ["checked"]:
+            _GRAPHVIZ["checked"] = True
+            _GRAPHVIZ["available"] = is_graphviz_available()
+            if not _GRAPHVIZ["available"]:
+                QTimer.singleShot(0, self, self._warn_graphviz_missing)
 
-        if self._graphviz_available:
+        if _GRAPHVIZ["available"]:
             try:
                 flag, result = render_decay_graph_graphviz(adj_matrix)
             except Exception:
@@ -432,6 +437,14 @@ class TrXASModeler(QMainWindow, Ui_MainWindow):
 
     def draw_graph(self):
         adj_matrix = self.get_state_mat()
+        if adj_matrix is None:
+            self.graph_ax.clear()
+            self.graph_ax.axis("off")
+            self.graph_canvas.draw_idle()
+            show_error_dialog(
+                self, title="No excited states", message="Select at least one excited state."
+            )
+            return
         self.build_parameter(adj_matrix)
         # visualize the graph directly onto the live canvas
         flag, msg = self._render_decay_diagram(adj_matrix)
