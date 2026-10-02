@@ -157,3 +157,14 @@ def test_hiddenimports_cover_all_trxasviewer_submodules(monkeypatch):
         "trxasviewer.cli",
     }
     assert expected.issubset(hiddenimports)
+
+
+def test_analysis_bundles_plot_script_for_saved_results(monkeypatch):
+    """core/io.py copies plot.py next to saved results; frozen builds only
+    ship bytecode, so the source must be bundled as a data file."""
+    namespace, *_ = _run_spec(monkeypatch, "linux")
+    datas = namespace["a"].kwargs["datas"]
+    assert any(
+        src.endswith("trxasviewer/core/plot.py") and dest == "trxasviewer/core"
+        for src, dest in datas
+    )

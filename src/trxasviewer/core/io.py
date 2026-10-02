@@ -1,10 +1,13 @@
 # Copyright © UChicago Argonne LLC
 # See LICENSE file for details
 import json
+import logging
 import shutil
 import numpy as np
 import h5py
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 
 def save_as_origin_format(origin_folder, results):
@@ -105,6 +108,11 @@ def save_as_hdf5(fname, results_raw):
         save_recursively(f, results)
 
 
+# Copied next to saved results as load_and_plot.py. Frozen builds bundle it as
+# a data file (see trxasviewer.spec), since modules there ship as bytecode.
+_PLOT_SCRIPT = Path(__file__).parent / "plot.py"
+
+
 def save_results_with_progress(results, kwargs, progress=None):
     """Save results to disk, emitting progress strings at each step.
 
@@ -134,7 +142,11 @@ def save_results_with_progress(results, kwargs, progress=None):
         tmp = folder / "results.tmp.npz"
         np.savez_compressed(tmp, **results)
         tmp.replace(folder / "results.npz")          # atomic rename
-        shutil.copy(Path(__file__).parent / "plot.py", folder / "load_and_plot.py")
+        try:
+            shutil.copy(_PLOT_SCRIPT, folder / "load_and_plot.py")
+        except OSError as e:
+            # Convenience script only; don't abort the rest of the save over it.
+            logger.warning(f"Could not copy {_PLOT_SCRIPT.name} next to results: {e}")
 
     if save_image:
         emit("Saving images…")

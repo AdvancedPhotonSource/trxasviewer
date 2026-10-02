@@ -22,6 +22,9 @@ repo_root = spec_dir
 # resolves the real installed version inside the frozen build instead of
 # falling back to the PackageNotFoundError default in __init__.py.
 datas = copy_metadata('trxasviewer')
+# core/io.py copies plot.py's source next to saved results; frozen modules
+# ship as bytecode, so bundle the source file as data at its package path.
+datas += [(str(repo_root / 'src' / 'trxasviewer' / 'core' / 'plot.py'), 'trxasviewer/core')]
 
 a = Analysis(
     [str(spec_dir / 'packaging' / 'entrypoint.py')],
