@@ -420,9 +420,17 @@ class ViewerView(QMainWindow, Ui_MainWindow):
         else:
             self.modeler.raise_()
             self.modeler.activateWindow()
-        if self.results is not None:
-            res_dset = TrXASResult(self.results)
-            self.modeler.select_dataset(res_dset)
+        if self.results is None:
+            return
+        if self.results.get("kinetics") is None:
+            show_warning_dialog(
+                self,
+                title="No kinetics to model",
+                message="Kinetic modeling needs ground-state-subtracted data. "
+                "Set the target to 'normalized-GS' and reprocess.",
+            )
+            return
+        self.modeler.select_dataset(TrXASResult(self.results))
 
     def _on_modeler_closed(self):
         self.modeler = None
