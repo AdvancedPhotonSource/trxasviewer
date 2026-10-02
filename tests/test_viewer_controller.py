@@ -59,3 +59,89 @@ def test_on_folder_selected_resolves_relative_path(qtbot, tmp_path, monkeypatch)
             assert Path(key).is_absolute()
     finally:
         controller.shutdown()
+
+
+def test_partially_written_new_file_is_reclassified(qtbot, tmp_path):
+    """A new file read before its header is complete must not stay 'invalid' forever."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    _write_scan_file(data_dir / "setup-full-00065", 65)
+
+    model = ViewerModel()
+    controller = ViewerController(model, MagicMock())
+    try:
+        controller.on_folder_selected(data_dir)
+        new_file = data_dir / "setup-full-00066"
+        new_file.write_text("#F /some/path/setup-full-00066\n#E 1739341861\n")
+        controller._discover_new_files()
+
+        _write_scan_file(new_file, 66)
+        controller._discover_new_files()
+        assert controller._folder_index.type_db[str(new_file.resolve())] == "exafs"
+    finally:
+        controller.shutdown()
+
+
+def test_completed_predecessor_is_cached_despite_recent_write(qtbot, tmp_path, monkeypatch):
+    import trxasviewer.core.dataset as dataset
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    _write_scan_file(data_dir / "setup-full-00065", 65)
+
+    calls = []
+    monkeypatch.setattr(
+        dataset, "create_trxas_cache", lambda *a, **kw: calls.append((a, kw))
+    )
+    model = ViewerModel()
+    controller = ViewerController(model, MagicMock())
+    try:
+        controller.on_folder_selected(data_dir)
+        model.cache_folder = tmp_path / "cache"
+        _write_scan_file(data_dir / "setup-full-00066", 66)
+        controller._discover_new_files()
+        qtbot.waitUntil(lambda: len(calls) == 1, timeout=2000)
+        args, kwargs = calls[0]
+        assert Path(args[0]).name == "setup-full-00065"
+        assert kwargs.get("skip_recent") is False
+    finally:
+        controller.shutdown()
+
+
+def test_rebuilding_cache_keeps_running_worker_alive(qtbot, tmp_path, monkeypatch):
+    """Replacing a still-running CacheWorker must not drop its last reference
+    (Qt aborts with 'QThread: Destroyed while thread is still running')."""
+    import threading
+    import weakref
+
+    from PySide6.QtCore import QThread
+
+    import trxasviewer.gui.control.viewer_controller as vc
+
+    release = threading.Event()
+
+    class BlockingWorker(QThread):
+        def __init__(self, *args):
+            super().__init__()
+
+        def run(self):
+            release.wait(5)
+
+    monkeypatch.setattr(vc, "CacheWorker", BlockingWorker)
+    model = ViewerModel()
+    controller = ViewerController(model, MagicMock())
+    try:
+        model.cache_folder = tmp_path / "cache"
+        controller._folder_index = MagicMock()
+        controller._folder_index.get_valid_filepaths.return_value = ["a", "b"]
+
+        controller._build_cache()
+        first = weakref.ref(controller._cache_worker)
+        controller._build_cache()
+        assert first() is not None and first().isRunning()
+
+        release.set()
+        qtbot.waitUntil(lambda: first() is None or first().isFinished(), timeout=5000)
+        controller._cache_worker.wait()
+    finally:
+        controller.shutdown()

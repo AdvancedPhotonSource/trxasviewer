@@ -205,7 +205,6 @@ _STATX_SIZE_OFFSET = 40          # byte offset of stx_size in struct statx
 
 # Module-level cache: libc handle and reusable buffer (avoids per-call overhead)
 _libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True) if sys.platform == "linux" else None
-_statx_buf = (ctypes.c_char * 256)()
 
 
 def _statx_get_size(path: str) -> int:
@@ -213,18 +212,20 @@ def _statx_get_size(path: str) -> int:
     attribute cache. Falls back to os.stat() on non-Linux or error."""
     if _libc is None:
         return os.stat(path).st_size
+    # Per-call buffer: this is also called from cache-building worker threads.
+    buf = (ctypes.c_char * 256)()
     try:
         ret = _libc.statx(
             ctypes.c_int(_AT_FDCWD),
             ctypes.c_char_p(path.encode()),
             ctypes.c_int(_AT_STATX_FORCE_SYNC),
             ctypes.c_uint(_STATX_SIZE),
-            _statx_buf,
+            buf,
         )
         if ret != 0:
             errno = ctypes.get_errno()
             raise OSError(errno, os.strerror(errno), path)
-        return struct.unpack_from("<Q", _statx_buf, _STATX_SIZE_OFFSET)[0]
+        return struct.unpack_from("<Q", buf, _STATX_SIZE_OFFSET)[0]
     except OSError:
         return os.stat(path).st_size
 
@@ -242,7 +243,7 @@ def _statx_sync_dir(folder: Path) -> None:
             ctypes.c_char_p(str(folder).encode()),
             ctypes.c_int(_AT_STATX_FORCE_SYNC),
             ctypes.c_uint(0),
-            _statx_buf,
+            (ctypes.c_char * 256)(),
         )
     except OSError:
         pass

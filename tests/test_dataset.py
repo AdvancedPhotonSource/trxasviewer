@@ -17,3 +17,52 @@ def test_subtract_groundstate_default_sync_type_is_bunch():
         sync_value=10, gs_value=3, gs_method="bunch-average"
     )
     assert sync_index == 10
+
+
+def _write_laserd_scan(path, num_rows):
+    cols = [f"c{c}o0b{b}" for c in range(3) for b in range(8)]
+    header = [
+        "#F x\n", "#E 1\n", "#D d\n", "\n", "\n",
+        "#S 1 rscan laserd 0.5 0.1 4 12\n",
+        "#N 3\n",
+        "#L N  laserd  " + "  ".join(cols) + "\n",
+    ]
+    rng = np.random.default_rng(0)
+    rows = [
+        "\t".join([str(i), "0.5"] + [f"{v:.4f}" for v in 1 + rng.random(len(cols))]) + "\n"
+        for i in range(num_rows)
+    ]
+    path.write_text("".join(header + rows))
+
+
+def test_cache_is_rebuilt_when_source_file_grows(tmp_path):
+    """A scan cached while still being acquired must not freeze at its first contents."""
+    fname = tmp_path / "setup-full-00001"
+    cache = tmp_path / "cache"
+    _write_laserd_scan(fname, 5)
+    assert TrXASDataset(fname, cache_folder=cache).num_rows == 5
+
+    _write_laserd_scan(fname, 9)
+    assert TrXASDataset(fname, cache_folder=cache).num_rows == 9
+
+
+def test_cache_is_reused_when_source_unchanged(tmp_path, monkeypatch):
+    fname = tmp_path / "setup-full-00001"
+    cache = tmp_path / "cache"
+    _write_laserd_scan(fname, 5)
+    TrXASDataset(fname, cache_folder=cache)
+
+    def fail(*args, **kwargs):
+        raise AssertionError("raw file re-read despite a fresh cache")
+
+    monkeypatch.setattr(TrXASDataset, "init_from_file", fail)
+    assert TrXASDataset(fname, cache_folder=cache).num_rows == 5
+
+
+def test_create_trxas_cache_can_include_recent_files(tmp_path):
+    from trxasviewer.core.dataset import create_trxas_cache
+
+    fname = tmp_path / "setup-full-00001"
+    _write_laserd_scan(fname, 5)
+    assert create_trxas_cache(fname, tmp_path / "cache") is None  # just written → skipped
+    assert create_trxas_cache(fname, tmp_path / "cache", skip_recent=False) is not None

@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QObject, QThread, QTimer
 
 from trxasviewer.core.file_io import (
-    scan_data_folder, get_scan_type, _statx_get_size, _statx_sync_dir,
+    scan_data_folder, get_scan_type, is_recently_modified, _statx_get_size, _statx_sync_dir,
 )
 from trxasviewer.gui.control.workers import AverageWorker, CacheWorker, SaveWorker
 from trxasviewer.gui.model.viewer_model import ViewerModel
@@ -36,6 +36,10 @@ class ViewerController(QObject):
         self._save_thread.start()
 
         self._folder_index = None
+        self._cache_worker = None
+        # Superseded CacheWorkers still running; held so their QThreads aren't
+        # destroyed mid-run (Qt aborts the process if that happens).
+        self._stale_cache_workers: set = set()
         self._file_sizes: dict = {}
         self._is_loading: bool = False
         self._watch_timer = QTimer(self)
@@ -149,8 +153,16 @@ class ViewerController(QObject):
         file_paths = self._folder_index.get_valid_filepaths()
         if file_paths:
             num_workers = min(max(2, os.cpu_count() // 2), len(file_paths))
+            self._retire_cache_worker()
             self._cache_worker = CacheWorker(file_paths, num_workers, self._model.cache_folder)
             self._cache_worker.start()
+
+    def _retire_cache_worker(self):
+        worker = self._cache_worker
+        if worker is None or not worker.isRunning():
+            return
+        self._stale_cache_workers.add(worker)
+        worker.finished.connect(lambda: self._stale_cache_workers.discard(worker))
 
     def _on_worker_finished(self):
         results = self._avg_worker.get_results()
@@ -185,6 +197,8 @@ class ViewerController(QObject):
             if key in self._folder_index.type_db:
                 continue
             scan_type = get_scan_type(entry)
+            if scan_type == "invalid" and is_recently_modified(entry):
+                continue  # header may still be being written; re-check next tick
             self._folder_index.add_entry(entry, scan_type)
             if scan_type in ("exafs", "laserd"):
                 new_valid = True
@@ -209,6 +223,8 @@ class ViewerController(QObject):
                 threading.Thread(
                     target=create_trxas_cache,
                     args=(path, self._model.cache_folder),
+                    # Its successor appeared, so it's complete even if just written.
+                    kwargs={"skip_recent": False},
                     daemon=True,
                 ).start()
 

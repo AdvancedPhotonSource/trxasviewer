@@ -10,7 +10,7 @@ import datetime
 import traceback
 from .utilities import prepare_binning_matrix
 from .array_ops import preprocess_xas_data, pad_last_dim
-from .file_io import is_recently_modified
+from .file_io import _statx_get_size, is_recently_modified
 
 
 logger = logging.getLogger(__name__)
@@ -326,16 +326,18 @@ def create_trxas_cache_from_flist(flist, cache_folder):
         create_trxas_cache(fname, cache_folder)
 
 
-def create_trxas_cache(fname, cache_folder):
+def create_trxas_cache(fname, cache_folder, skip_recent=True):
     """Pre-compute the NPZ cache for a single scan file.
 
-    Skips files that are too recently modified (likely still being written).
+    By default skips files that are too recently modified (likely still being written).
     The cache stores the raw 3-channel array (no outlier removal); outlier
     removal is applied in memory on each use.
 
     Args:
         fname: Path to the raw scan file.
         cache_folder: Directory for the NPZ cache file.
+        skip_recent: Skip files modified within the last 45 s. Pass ``False``
+            when the caller already knows the file is complete.
 
     Returns:
         Path to the written cache file, or ``None`` if skipped or failed.
@@ -344,7 +346,7 @@ def create_trxas_cache(fname, cache_folder):
     if not fname.exists():
         logger.error(f"check dataset file: {fname}")
         return None
-    if is_recently_modified(fname):
+    if skip_recent and is_recently_modified(fname):
         logger.warning(f"{fname} is recently modified, skip caching")
         return None
     try:
@@ -398,6 +400,7 @@ class TrXASDataset:
             "shape",
             "delta_t_s",
             "xas_data",
+            "source_size",
         ]
         self.curr_preprocessing_kwargs = {"outlier_method": None}
         self.xas_data = None
@@ -411,21 +414,31 @@ class TrXASDataset:
 
     @staticmethod
     def check_cache(fname, cache_folder=None):
-        """Return the cache file path and whether it already exists.
+        """Return the cache file path and whether a fresh cache exists.
+
+        A cache is fresh only if it was built from the raw file at its current
+        size, so scans cached mid-acquisition are rebuilt once they grow.
 
         Args:
             fname: Path to the raw scan file.
             cache_folder: Cache directory. If ``None``, returns ``(None, False)``.
 
         Returns:
-            Tuple ``(cache_path, exists)`` where cache_path is a Path or None.
+            Tuple ``(cache_path, fresh)`` where cache_path is a Path or None.
         """
         if cache_folder is None:
             return None, False
         fname = Path(fname)
         cache_name = Path(cache_folder) / f"{fname.stem}.npz"
-        flag_exist = cache_name.exists()
-        return cache_name, flag_exist
+        if not cache_name.exists():
+            return cache_name, False
+        try:
+            with np.load(cache_name, allow_pickle=True) as data:
+                # Caches written before source_size was recorded are treated as stale.
+                cached_size = int(data["source_size"]) if "source_size" in data.files else -1
+            return cache_name, cached_size == _statx_get_size(str(fname))
+        except Exception:
+            return cache_name, False
 
     def _load_npz(self, path):
         """Populate dataset attributes from a pre-existing NPZ cache file."""
@@ -549,6 +562,9 @@ class TrXASDataset:
         if shape[0] != 3:
             raise ValueError(f"Only 3-channel datasets are supported; got {shape[0]} channels in {fname}")
 
+        # Record the size before reading: if the file grows mid-read, the cache
+        # is under-sized and gets rebuilt on the next load rather than masking new rows.
+        self.source_size = _statx_get_size(str(fname))
         raw_table = np.loadtxt(fname, comments="#", dtype=np.float64, delimiter="\t")
         if raw_table.size == 0:
             raise ValueError(f"No data found in {fname}")
