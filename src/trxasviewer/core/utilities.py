@@ -230,15 +230,16 @@ def remove_outlier(xas_data_3d_input, outlier_method="MedianAbsoluteDeviation", 
     background = xas_data_3d[:, 0, :]  # ch0 is background, now has shape (num_rows, num_bunches)
     # Detect outliers using background channel (channel 0)
     if outlier_method == "MedianAbsoluteDeviation":
-        mad_threshold = median_abs_deviation(background, axis=1, keepdims=True)
+        # nan-aware stats: the payload always carries a NaN-padded final bunch
+        mad_threshold = median_abs_deviation(background, axis=1, keepdims=True, nan_policy="omit")
         outlier_mask = (
-            np.abs(background - np.median(background, axis=1, keepdims=True))
+            np.abs(background - np.nanmedian(background, axis=1, keepdims=True))
             > outlier_threshold * mad_threshold
         )
     elif outlier_method == "StandardDeviation":
-        std_threshold = np.std(background, axis=1, keepdims=True)
+        std_threshold = np.nanstd(background, axis=1, keepdims=True)
         outlier_mask = (
-            np.abs(background - np.median(background, axis=1, keepdims=True))
+            np.abs(background - np.nanmedian(background, axis=1, keepdims=True))
             > outlier_threshold * std_threshold
         )
     else:

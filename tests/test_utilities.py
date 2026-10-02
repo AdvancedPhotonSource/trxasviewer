@@ -89,3 +89,23 @@ def test_sync_time_us_to_bunch_index_matches_dataset_truncation():
     sync_value_s = time_us * 1e-6
     expected = int(sync_value_s / delta_t_s)
     assert sync_time_us_to_bunch_index(time_us, delta_t_s) == expected
+
+
+def test_remove_outlier_mad_handles_nan_padded_bunch():
+    # Real datasets always carry a NaN-padded final bunch (see _extract_xas_payload);
+    # outlier statistics must ignore it rather than turn NaN for every row.
+    rng = np.random.default_rng(0)
+    data = rng.normal(0, 1, (20, 3, 48)).astype(np.float32)
+    data[:, :, -1] = np.nan
+    data[10, 0, 5] = 1e6
+    result = remove_outlier(data, "MedianAbsoluteDeviation", 5.0)
+    assert abs(result[10, 0, 5]) < 1e5
+
+
+def test_remove_outlier_std_handles_nan_padded_bunch():
+    rng = np.random.default_rng(0)
+    data = rng.normal(0, 1, (20, 3, 48)).astype(np.float32)
+    data[:, :, -1] = np.nan
+    data[10, 0, 5] = 1e6
+    result = remove_outlier(data, "StandardDeviation", 1.0)
+    assert abs(result[10, 0, 5]) < 1e5
