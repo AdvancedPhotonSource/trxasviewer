@@ -124,10 +124,10 @@ class FitWorker(QObject):
 
     @Slot()
     def run(self):
-        fit_pack = self.dset.get_kinetic_data(**self.dset_kwargs)
-        total_run = fit_pack["num_payloads"] * self.num_tries
-        payloads = fit_pack.pop("payloads")
         try:
+            fit_pack = self.dset.get_kinetic_data(**self.dset_kwargs)
+            total_run = fit_pack["num_payloads"] * self.num_tries
+            payloads = fit_pack.pop("payloads")
             for index, (key, value) in enumerate(payloads.items()):
                 fit_result = self.single_run(
                     value["t_axis"],
@@ -579,15 +579,22 @@ class TrXASModeler(QMainWindow, Ui_MainWindow):
         self.thread.started.connect(self.worker.run)
         self.worker.finished.connect(self.on_fit_finished)
         self.worker.progress.connect(self.on_fit_progress)
-        # self.worker.error.connect(self.on_fit_error)
+        self.worker.error.connect(self.on_fit_error)
         self.worker.finished.connect(self.thread.quit)
         self.worker.finished.connect(self.worker.deleteLater)
+        self.worker.error.connect(self.thread.quit)
+        self.worker.error.connect(self.worker.deleteLater)
         self.thread.finished.connect(self.thread.deleteLater)
         self.thread.start()
 
     def on_fit_progress(self, done, total):
         percent = int(100 * done / max(1, total))
         self.progressBar_fit.setValue(percent)
+
+    def on_fit_error(self, msg):
+        self.pushButton_fit.setEnabled(True)
+        self.is_fitting_running = False
+        show_error_dialog(self, title="Fitting failed", message=msg)
 
     def on_fit_finished(self, placeholder=None):
         self.pushButton_fit.setEnabled(True)

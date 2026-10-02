@@ -108,3 +108,24 @@ def test_graphviz_missing_dialog_is_platform_specific(modeler, monkeypatch, syst
 
     message = warn_spy.call_args.kwargs["message"]
     assert expected_snippet in message
+
+
+def test_fit_worker_emits_error_when_kinetic_data_fails():
+    dset = MagicMock()
+    dset.get_kinetic_data.side_effect = RuntimeError("bad data")
+    worker = trxas_modeling.FitWorker(dset, None, None, dset_kwargs={})
+    errors = []
+    worker.error.connect(errors.append)
+    worker.run()
+    assert errors == ["bad data"]
+
+
+def test_fit_error_reenables_fit_button(modeler, monkeypatch):
+    critical = MagicMock()
+    monkeypatch.setattr(trxas_modeling, "show_error_dialog", critical)
+    modeler.is_fitting_running = True
+    modeler.pushButton_fit.setDisabled(True)
+    modeler.on_fit_error("boom")
+    assert modeler.is_fitting_running is False
+    assert modeler.pushButton_fit.isEnabled()
+    critical.assert_called_once()
