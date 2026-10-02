@@ -401,6 +401,7 @@ class TrXASDataset:
             "delta_t_s",
             "xas_data",
             "source_size",
+            "is_double",
         ]
         self.curr_preprocessing_kwargs = {"outlier_method": None}
         self.xas_data = None
@@ -574,6 +575,7 @@ class TrXASDataset:
         self._setup_metadata(raw_table, labels, labels_mask, dset_type)
 
         xas_part = self._extract_xas_payload(raw_table, labels_mask, shape)
+        self.is_double = is_double
         xas_parts, part_shape, shape = self._split_xas_parts(xas_part, shape, is_double)
         self.xas_data, self.xas_data_norm = self._preprocess_and_combine(
             xas_parts, part_shape, self.num_rows, preprocessing_kwargs
@@ -617,8 +619,15 @@ class TrXASDataset:
         if reprocess_flag or self.xas_data_norm is None:
             self.curr_preprocessing_kwargs = preprocessing_kwargs
             # remove_outlier copies xas_data internally, so self.xas_data is preserved.
-            _, self.xas_data_norm = preprocess_xas_data(
-                self.xas_data, self.shape, self.num_rows, **preprocessing_kwargs
+            # Double-length parts were concatenated along the bunch axis; split them
+            # back so each is normalized by its own orbital mean, as init_from_file does.
+            if bool(getattr(self, "is_double", False)):
+                xas_parts = np.split(self.xas_data, 2, axis=2)
+                part_shape = np.array([self.shape[0], self.shape[1] // 2, self.shape[2]])
+            else:
+                xas_parts, part_shape = [self.xas_data], self.shape
+            _, self.xas_data_norm = self._preprocess_and_combine(
+                xas_parts, part_shape, self.num_rows, preprocessing_kwargs
             )
 
         if target == "raw":
