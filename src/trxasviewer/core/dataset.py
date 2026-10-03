@@ -667,8 +667,9 @@ class TrXASDataset:
         Returns:
             Tuple ``(orbital, bunch)``.
         """
-        bunch = index % self.shape[0]
-        orbital = index // self.shape[0]
+        # shape is (num_channel, num_orbital, num_bunch)
+        bunch = index % self.shape[2]
+        orbital = index // self.shape[2]
         return (orbital, bunch)
 
     def subtract_groundstate(

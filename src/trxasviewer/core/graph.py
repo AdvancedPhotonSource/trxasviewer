@@ -108,6 +108,10 @@ def _compute_levels_and_edges(adjacent_matrix):
     while queue:
         current = queue.popleft()
         current_level = levels[current]
+        # An acyclic path has at most num_states - 1 edges; capping the depth
+        # makes cycles (allowed by the core API) terminate instead of looping forever.
+        if current_level + 1 >= num_states:
+            continue
         for neighbor in edges[current]:
             if levels[neighbor] is None or levels[neighbor] < current_level + 1:
                 levels[neighbor] = current_level + 1

@@ -93,3 +93,9 @@ def test_double_length_cached_load_matches_raw_load(tmp_path):
     cached.get_energy_vs_time(target="normalized", preprocessing_kwargs={"outlier_method": None})
     # cache stores xas_data as float32, hence the tolerance
     np.testing.assert_allclose(cached.xas_data_norm, raw.xas_data_norm, rtol=1e-5, equal_nan=True)
+
+
+def test_get_temporal_coordinates_uses_bunch_axis():
+    dset = object.__new__(TrXASDataset)
+    dset.shape = (3, 4, 1296)  # channels, orbitals, bunches
+    assert dset.get_temporal_coordinates(1296 * 2 + 5) == (2, 5)

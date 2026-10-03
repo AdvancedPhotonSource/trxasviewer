@@ -153,7 +153,6 @@ class FitWorker(QObject):
         best_opt_params = None
         best_final_concentrations = None
         best_final_spectra = None
-        completed = 0
         with ProcessPoolExecutor(max_workers=self.num_workers) as executor:
             futures = [
                 executor.submit(
@@ -186,7 +185,6 @@ class FitWorker(QObject):
                     logger.error(f"A run failed: {exc}")
                     traceback.print_exc()
                 finally:
-                    completed += 1
                     self.progress.emit(completed + offset, total_run)
 
         return {
@@ -658,6 +656,7 @@ class TrXASModeler(QMainWindow, Ui_MainWindow):
 
     def update_plot(self):
         pen = pg.mkPen(color="blue", width=5)
+        self.img_hdl["svd_spectrum"].clear()
         self.img_hdl["svd_spectrum"].plot(
             self.curr_dset.get_svd_spectrum(), pen=pen, symbol="o"
         )

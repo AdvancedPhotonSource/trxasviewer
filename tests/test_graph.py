@@ -145,3 +145,23 @@ def test_barycenter_reduces_crossings(branchy_adj):
     # Every level should retain exactly its original members after reordering.
     for lvl in range(max_level + 1):
         assert sorted(optimized_order[lvl]) == sorted(by_level[lvl])
+
+
+def test_compute_levels_terminates_on_cycle():
+    """S1 -> S2 <-> S3 -> GS: longest-path relaxation must not loop forever.
+
+    Runs in a subprocess so a regression fails on timeout instead of hanging
+    (and exhausting memory in) the test session.
+    """
+    import subprocess
+    import sys
+
+    code = (
+        "from trxasviewer.core.graph import _compute_levels_and_edges\n"
+        "_, _, by_level, _ = _compute_levels_and_edges("
+        "[[0, 0, 0, 0], [1, 0, 1, 0], [0, 1, 0, 0], [0, 0, 1, 0]])\n"
+        "print(sorted(s for states in by_level.values() for s in states))\n"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == "['GS', 'S1', 'S2', 'S3']"

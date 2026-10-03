@@ -197,3 +197,37 @@ def test_update_model_with_no_states_shows_error(modeler, monkeypatch):
     modeler.draw_graph()
 
     error_spy.assert_called_once()
+
+
+def test_fit_progress_counts_each_run_once(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    import numpy as np
+
+    monkeypatch.setattr(trxas_modeling, "ProcessPoolExecutor", ThreadPoolExecutor)
+    monkeypatch.setattr(
+        trxas_modeling, "run_single_optimization",
+        lambda *args: (1.0, None, np.ones((1, 1)), np.ones((1, 1)), None),
+    )
+    worker = trxas_modeling.FitWorker(MagicMock(), None, None, num_tries=3, num_workers=1)
+    progress = []
+    worker.progress.connect(lambda done, total: progress.append(done))
+
+    worker.single_run(None, None, None, offset=0, total_run=3)
+
+    assert progress == [1, 2, 3]
+
+
+def test_svd_plot_replaced_not_appended_on_reselect(modeler):
+    import numpy as np
+
+    dset = MagicMock()
+    dset.get_svd_spectrum.return_value = np.arange(5.0)
+    dset.combined_fitting_data.return_value = (np.zeros((6, 9)), (0, 1))
+    modeler.curr_dset = dset
+    modeler.checkBox_kinetics_profiles.setChecked(False)
+
+    modeler.update_plot()
+    modeler.update_plot()
+
+    assert len(modeler.img_hdl["svd_spectrum"].listDataItems()) == 1
