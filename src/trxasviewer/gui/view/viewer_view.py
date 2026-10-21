@@ -304,9 +304,7 @@ class ViewerView(QMainWindow, Ui_MainWindow):
         self.folder_index = folder_index
         self.proxy_model.set_root_path(path)
         self.proxy_model.update_type_db(folder_index.type_db)
-        self.comboBox_fileindex_prefix.clear()
-        self.comboBox_fileindex_prefix.addItems(combos)
-        self.comboBox_fileindex_prefix.setCurrentIndex(0)
+        self.refresh_prefix_combos(combos)  # keeps the current prefix on a rescan
         new_index = self.fs_model.setRootPath(str(path))
         proxy_new_root = self.proxy_model.mapFromSource(new_index)
         self.treeView_fs.setRootIndex(proxy_new_root)
@@ -565,7 +563,9 @@ class ViewerView(QMainWindow, Ui_MainWindow):
             "Open a folder containing raw SPEC-format scan files."
         )
         self.toolButton_refresh.setToolTip(
-            "Force a filesystem refresh. Useful when new scans are being acquired and the file list is stale."
+            "Load (or rescan) the folder named in the box. Use it to load the folder\n"
+            "remembered from the last session, or when new scans are being acquired\n"
+            "and the file list is stale."
         )
 
         # --- sync timing ---
@@ -741,10 +741,22 @@ class ViewerView(QMainWindow, Ui_MainWindow):
                 self.spinBox_groundstate_number.setMaximum(999999)
 
     def reload_rawfolder(self):
-        raw_folder = self.lineEdit_rawfolder.text()
-        self.fs_model.setRootPath("")
-        self.fs_model.setRootPath(raw_folder)
-        self.refresh_filesystem()
+        """Refresh button: (re)load the folder named in the raw-folder box.
+
+        Goes through the same ``folder_selected`` path as the folder dialog, so
+        a folder that was only restored into the box from the saved settings
+        at startup (shown, not loaded) or typed by hand is scanned, filtered
+        and watched like a freshly chosen one.  For a folder that is already
+        loaded this is a full rescan that picks up new or changed files.
+        """
+        text = self.lineEdit_rawfolder.text().strip()
+        raw_folder = Path(text).expanduser() if text else None
+        if raw_folder is None or not raw_folder.is_dir():
+            msg = f"Refresh: {text or '(empty)'} is not an existing folder"
+            logger.warning(msg)
+            self.update_status(msg, timeout=8000)
+            return
+        self.folder_selected.emit(raw_folder)
 
     def refresh_filesystem(self):
         self.proxy_model.invalidate()

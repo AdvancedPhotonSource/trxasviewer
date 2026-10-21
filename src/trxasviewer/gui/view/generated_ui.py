@@ -1019,7 +1019,7 @@ class Ui_MainWindow(object):
         # File loading
         self.pushButton_select_rawfolder.setToolTip(u"Choose the folder containing raw scan files.")
         self.lineEdit_rawfolder.setToolTip(u"Path to the current raw data folder.")
-        self.toolButton_refresh.setToolTip(u"Rescan the folder for new or changed files.")
+        self.toolButton_refresh.setToolTip(u"Load (or rescan) the folder named in the box: the one remembered from the last session, or a folder with new or changed files.")
         self.treeView_fs.setToolTip(u"Browse scan files; select one or more to load (when Mouse selection is active).")
 
         # Sync Timing

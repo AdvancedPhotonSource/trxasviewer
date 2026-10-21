@@ -86,6 +86,40 @@ def test_selector_previews_signals_of_target_and_method(view):
     assert not view.comboBox_channel_num.isEnabled()
 
 
+def test_refresh_loads_the_folder_named_in_the_box(view, qtbot, tmp_path):
+    """A folder restored from the saved settings is only shown at startup; the
+    Refresh button loads it through the same path as the folder dialog."""
+    view.lineEdit_rawfolder.setText(str(tmp_path))
+    with qtbot.waitSignal(view.folder_selected, timeout=1000) as blocker:
+        view.toolButton_refresh.click()
+    assert blocker.args == [tmp_path]
+
+
+def test_refresh_rejects_a_missing_folder(view, qtbot, tmp_path):
+    view.lineEdit_rawfolder.setText(str(tmp_path / "nope"))
+    with qtbot.assertNotEmitted(view.folder_selected):
+        view.toolButton_refresh.click()
+    assert "not an existing folder" in view.statusBar().currentMessage()
+
+    view.lineEdit_rawfolder.setText("")
+    with qtbot.assertNotEmitted(view.folder_selected):
+        view.toolButton_refresh.click()
+
+
+def test_update_folder_ui_keeps_the_prefix_choice_on_rescan(view, tmp_path):
+    # combos are "<prefix>@<scan_type>"; changing the combo queries the folder index
+    index = SimpleNamespace(type_db={}, get_index_range=lambda prefix, scan_type: (1, 9))
+    combos = ["setup-full@exafs", "setup-half@laserd"]
+    view.update_folder_ui(tmp_path, combos, index)
+    assert view.comboBox_fileindex_prefix.currentText() == "setup-full@exafs"
+    view.comboBox_fileindex_prefix.setCurrentIndex(1)
+    view.update_folder_ui(tmp_path, combos, index)  # rescan of the same folder
+    assert view.comboBox_fileindex_prefix.currentText() == "setup-half@laserd"
+    # a prefix that no longer exists falls back to the first one
+    view.update_folder_ui(tmp_path, ["other@exafs"], index)
+    assert view.comboBox_fileindex_prefix.currentText() == "other@exafs"
+
+
 def test_method_and_target_changes_request_reprocessing(view, qtbot):
     with qtbot.waitSignal(view.replot_requested, timeout=1000):
         view.comboBox_channel2signal_method.setCurrentIndex(1)
