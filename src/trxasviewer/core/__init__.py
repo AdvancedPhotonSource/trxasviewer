@@ -13,7 +13,7 @@ Typical usage::
 
 """
 
-from .dataset import TrXASDataset, TrXASDatasetManager, create_trxas_dataset
+from .dataset import TrXASDataset, TrXASDatasetManager, create_trxas_dataset, select_signal
 from .result import TrXASResult
 from .io import save_results, save_as_hdf5, save_as_origin_format, save_as_json
 from .utilities import format_time, prepare_binning_matrix
@@ -22,7 +22,7 @@ from .fitting import (
     calculate_concentrations,
     global_fit_kinetic_model,
 )
-from .constants import TIME_SCALES
+from .constants import TIME_SCALES, SIGNAL_METHODS
 
 __all__ = [
     # Dataset loading
@@ -31,6 +31,7 @@ __all__ = [
     "create_trxas_dataset",
     # Results
     "TrXASResult",
+    "select_signal",
     # Saving
     "save_results",
     "save_as_hdf5",
@@ -45,4 +46,5 @@ __all__ = [
     "global_fit_kinetic_model",
     # Constants
     "TIME_SCALES",
+    "SIGNAL_METHODS",
 ]

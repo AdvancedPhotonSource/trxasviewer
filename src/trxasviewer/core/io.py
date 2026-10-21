@@ -10,17 +10,8 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 
-def save_as_origin_format(origin_folder, results):
-    """Save difference map and kinetics as OriginLab-compatible CSV files.
-
-    Writes two 2-D arrays (``data_full.txt``, ``data_diff.txt``) where the first
-    row holds the time axis and the first column holds the energy/delay axis.
-    One kinetics file per ROI label is also written.
-
-    Args:
-        origin_folder: Destination directory (must already exist).
-        results: Processed results dict from :class:`TrXASDatasetManager`.
-    """
+def _write_origin_files(origin_folder, results, suffix=""):
+    """Write the top-level arrays of ``results`` as OriginLab CSV files."""
     corner_label = "Energy(keV)/Time(s)" if results["dset_type"] == "EXAFS" else "Delay(s)/Time(s)"
     for key, label in zip(("data", "diff"), ("data_full", "data_diff")):
         temp = results[key]
@@ -32,17 +23,41 @@ def save_as_origin_format(origin_folder, results):
         data_full = data_full.astype(object)
         data_full[0, 0] = corner_label
         np.savetxt(
-            origin_folder / f"{label}.txt", data_full, fmt="%s", delimiter=","
+            origin_folder / f"{label}{suffix}.txt", data_full, fmt="%s", delimiter=","
         )
-    for key, value in results["kinetics"].items():
+    for key, value in (results.get("kinetics") or {}).items():
         np.savetxt(
-            origin_folder / f"kinetics_{key}.txt",
+            origin_folder / f"kinetics_{key}{suffix}.txt",
             value["profile"]["main"].T,
             fmt="%.7e",
             delimiter=",",
             header="Delay(s),Intensity,Error",
             comments="",
         )
+
+
+def save_as_origin_format(origin_folder, results):
+    """Save difference map and kinetics as OriginLab-compatible CSV files.
+
+    Writes two 2-D arrays (``data_full.txt``, ``data_diff.txt``) where the first
+    row holds the time axis and the first column holds the energy/delay axis.
+    One kinetics file per ROI label is also written.
+
+    When the results carry more than one signal (``signal_method="separated"``),
+    the unsuffixed files hold the primary signal and every signal is additionally
+    written with a ``_<key>`` suffix, e.g. ``data_diff_ch1.txt``.
+
+    Args:
+        origin_folder: Destination directory (must already exist).
+        results: Processed results dict from :class:`TrXASDatasetManager`.
+    """
+    _write_origin_files(origin_folder, results, "")
+    signals = results.get("signals") or {}
+    if len(signals) > 1:
+        from .dataset import select_signal  # deferred: dataset is the heavier module
+
+        for key in signals:
+            _write_origin_files(origin_folder, select_signal(results, key), f"_{key}")
 
 
 def save_as_json(fname, results):

@@ -27,6 +27,8 @@ from PySide6.QtWidgets import (
 )
 
 from trxasviewer import __version__
+from trxasviewer.core.constants import RAW_SIGNAL_KEYS, SIGNAL_METHODS, signal_long_label
+from trxasviewer.core.dataset import select_signal
 from trxasviewer.core.utilities import (
     format_time,
     compute_sync_max_bounds,
@@ -41,7 +43,7 @@ from trxasviewer.gui.view.widgets import (
     show_error_dialog,
     show_warning_dialog,
 )
-from trxasviewer.gui.view.pg_plot import plot_kinetics_profile, plot_kinetics_error
+from trxasviewer.gui.view.pg_plot import plot_kinetics_profile, plot_kinetics_error, twin_axis
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +52,11 @@ CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
 
 PGCOLORS = ("r", "b", "k", "m", "g", "m", "y")
 PGSYMBOLS = ("o", "s", "t", "d", "+", "*", "x", "p", "h")
+
+# Index of comboBox_channel2signal_method -> signal_method kwarg of the core.
+SIGNAL_METHOD_BY_INDEX = ("averaged", "separated")
+# Line-cut colours when several signals are overlaid (one per signal, in order).
+SIGNAL_CUT_COLORS = ("r", "b", "k")
 
 pg.setConfigOption("background", "w")
 pg.setConfigOption("foreground", "k")
@@ -94,8 +101,9 @@ class ViewerView(QMainWindow, Ui_MainWindow):
         self.comboBox_cmap.currentIndexChanged.connect(self.update_colormap)
         self.spinBox_roix.valueChanged.connect(self.update_roi)
         self.spinBox_roiy.valueChanged.connect(self.update_roi)
-        self.comboBox_channel_num.currentIndexChanged.connect(lambda _: self.replot_requested.emit())
-        self.comboBox_target.currentIndexChanged.connect(lambda _: self.replot_requested.emit())
+        self.comboBox_channel_num.currentIndexChanged.connect(self._on_signal_selected)
+        self.comboBox_channel2signal_method.currentIndexChanged.connect(self._on_signal_method_changed)
+        self.comboBox_target.currentIndexChanged.connect(self._on_target_changed)
         self.pushButton_replot.clicked.connect(self._on_replot_clicked)
         self.pushButton_select_savefname.clicked.connect(self._on_save_clicked)
         self.comboBox_fileindex_prefix.currentIndexChanged.connect(self.update_fileindex)
@@ -130,6 +138,7 @@ class ViewerView(QMainWindow, Ui_MainWindow):
         if syncbunch:
             self.spinBox_syncbunch_number.setValue(syncbunch)
         self.update_kinetics_signal()
+        self._refresh_signal_selector_preview()
 
         self.timer = QTimer(self)
         self.timer.setInterval(1000)
@@ -149,14 +158,28 @@ class ViewerView(QMainWindow, Ui_MainWindow):
             self.pushButton_select_savefname.setEnabled(False)
         self.results = results
         self._update_sync_timing_display(results)
-        data = self.results["diff"].T
+        signals = results.get("signals") or {}
+        if signals:
+            labels = {key: sig.get("long_label", key) for key, sig in signals.items()}
+            self._populate_signal_selector(tuple(signals), labels, results.get("primary_signal"))
+        self._render_selected_signal()
+
+    def selected_results(self) -> dict:
+        """Current results with the top-level arrays re-pointed at the signal
+        chosen in the signal selector (see :func:`select_signal`)."""
+        return select_signal(self.results, self.get_selected_signal())
+
+    def _render_selected_signal(self):
+        """Draw the 2D map (and dependent cuts/ROIs) of the selected signal."""
+        results = self.selected_results()
+        data = results["diff"].T
         if self.image is None or data.shape != self.image.shape:
             if self.roi is not None:
                 self.pg_hdl_img2d.removeItem(self.roi)
                 self.roi = None
             self.spinBox_roix.setValue(data.shape[1] // 10)
             self.spinBox_roiy.setValue(data.shape[0] // 10)
-        if self.comboBox_target.currentText() == "normalized-GS":
+        if results.get("target") == "normalized-GS":
             vmin, vmax = np.nanpercentile(data.ravel(), [0.2, 99.8])
             vmax = max(abs(vmax), abs(vmin))
             vmin = -vmax
@@ -181,8 +204,9 @@ class ViewerView(QMainWindow, Ui_MainWindow):
         if not results or not results.get("kinetics"):
             return
         use_errorbar = self.checkBox_kinetics_errorbar.isChecked()
-        plot_kinetics_profile(results, self.pg_hdl_kinetics, use_errorbar=use_errorbar)
-        plot_kinetics_error(results, self.pg_hdl_kinetics_err)
+        plot_kinetics_profile(results, self.pg_hdl_kinetics, use_errorbar=use_errorbar,
+                              overlay_signals=True)
+        plot_kinetics_error(results, self.pg_hdl_kinetics_err, overlay_signals=True)
 
     def update_sync_timing(self, results: dict):
         """Public display method called by controller after new results arrive."""
@@ -301,10 +325,81 @@ class ViewerView(QMainWindow, Ui_MainWindow):
     # -------------------------------------------------------------------------
 
     def get_channel(self) -> int:
-        return int(self.comboBox_channel_num.currentText())
+        """Raw channel index matching the selected signal (0 when a normalized signal is selected)."""
+        key = self.get_selected_signal()
+        return RAW_SIGNAL_KEYS.index(key) if key in RAW_SIGNAL_KEYS else 0
+
+    def get_selected_signal(self):
+        """Signal key chosen in the signal selector (``"ch0"``, ``"ch1"``, ``"ch2"`` or ``"avg"``)."""
+        key = self.comboBox_channel_num.currentData()
+        if key is None:  # items straight from the .ui file carry no data
+            key = f"ch{max(0, self.comboBox_channel_num.currentIndex())}"
+        return key
+
+    def get_signal_method(self) -> str:
+        index = max(0, self.comboBox_channel2signal_method.currentIndex())
+        return SIGNAL_METHOD_BY_INDEX[min(index, len(SIGNAL_METHOD_BY_INDEX) - 1)]
 
     def get_target(self) -> str:
         return self.comboBox_target.currentText()
+
+    # -------------------------------------------------------------------------
+    # Signal selector (comboBox_channel_num) — which signal the 2D map shows
+    # -------------------------------------------------------------------------
+
+    def _populate_signal_selector(self, keys, labels, primary=None):
+        """Fill the signal selector with ``keys`` (display text from ``labels``).
+
+        The current choice is kept when it is still available, otherwise the
+        primary signal is selected.  Signals are blocked so that refilling never
+        triggers a re-render or a reprocess.
+        """
+        keys = tuple(keys)
+        if not keys:
+            return
+        combo = self.comboBox_channel_num
+        current = combo.currentData()
+        combo.blockSignals(True)
+        combo.clear()
+        for key in keys:
+            combo.addItem(labels.get(key, key), key)
+        if current in keys:
+            choice = current
+        elif primary in keys:
+            choice = primary
+        else:
+            choice = keys[0]
+        combo.setCurrentIndex(keys.index(choice))
+        combo.blockSignals(False)
+        combo.setEnabled(len(keys) > 1)
+
+    def _refresh_signal_selector_preview(self):
+        """List the signals the current target / signal method will produce,
+        so the selector is meaningful before the first results arrive."""
+        target = self.get_target()
+        if target == "raw":
+            keys, primary = RAW_SIGNAL_KEYS, "ch0"
+        else:
+            keys = SIGNAL_METHODS[self.get_signal_method()]
+            primary = keys[0]  # same default as TrXASDataset.compile_results
+        labels = {key: signal_long_label(target, key) for key in keys}
+        self._populate_signal_selector(keys, labels, primary)
+
+    def _on_signal_selected(self, _index=None):
+        if self.results is None:
+            return
+        if self.get_selected_signal() in (self.results.get("signals") or {}):
+            self._render_selected_signal()  # every signal is already computed
+        else:
+            self.replot_requested.emit()
+
+    def _on_signal_method_changed(self, _index=None):
+        self._refresh_signal_selector_preview()
+        self.replot_requested.emit()
+
+    def _on_target_changed(self, _index=None):
+        self._refresh_signal_selector_preview()
+        self.replot_requested.emit()
 
     def get_preprocessing_kwargs(self):
         remove_outlier = self.checkBox_outlier.isChecked()
@@ -404,11 +499,13 @@ class ViewerView(QMainWindow, Ui_MainWindow):
         if self.is_processing or self.results is None:
             self.update_status("No data to save.", 3000)
             return
-        prefix = self.results["label"]
+        prefix = self.selected_results()["label"]
         dialog = SaveOptionsDialog(parent=self, prefix=prefix)
         result = dialog.exec()
         if result == QDialog.DialogCode.Accepted:
-            self.save_requested.emit(dialog.get_selected_options())
+            options = dialog.get_selected_options()
+            options["signal"] = self.get_selected_signal()
+            self.save_requested.emit(options)
 
     def _on_model_button_clicked(self):
         from trxasviewer.modeling_gui.trxas_modeling import TrXASModeler
@@ -430,7 +527,7 @@ class ViewerView(QMainWindow, Ui_MainWindow):
                 "Set the target to 'normalized-GS' and reprocess.",
             )
             return
-        self.modeler.select_dataset(TrXASResult(self.results))
+        self.modeler.select_dataset(TrXASResult(self.selected_results()))
 
     def _on_modeler_closed(self):
         self.modeler = None
@@ -498,11 +595,17 @@ class ViewerView(QMainWindow, Ui_MainWindow):
             "  normalized-GS  — normalized + ground-state subtracted; required for kinetics and saving"
         )
         self.comboBox_channel_num.setToolTip(
-            "Detector channel to display:\n"
-            "  0 — background (ring current / ion chamber)\n"
-            "  1 — sample signal channel A\n"
-            "  2 — sample signal channel B\n"
-            "Only active in 'raw' mode."
+            "Signal shown in the 2D map and line cuts.\n"
+            "  raw target: ch0 (background), ch1 or ch2\n"
+            "  normalized targets: the averaged signal, or with 'Separated Signals'\n"
+            "  ch1/ch0 or ch2/ch0. Switching needs no reprocessing."
+        )
+        self.comboBox_channel2signal_method.setToolTip(
+            "How the two sample channels (ch1, ch2) become the signal:\n"
+            "  Averaged Signal   — s = (ch1 + ch2) / (2 ch0)\n"
+            "  Separated Signals — s1 = ch1 / ch0 and s2 = ch2 / ch0 processed side by side\n"
+            "                      (no average: the two DAQs record different kinds of signal);\n"
+            "                      line cuts and kinetics overlay both, s2 on its own right/top axis."
         )
 
         # --- ground state normalization ---
@@ -702,10 +805,11 @@ class ViewerView(QMainWindow, Ui_MainWindow):
         self.hLine = pg.InfiniteLine(angle=0, movable=False, pen=pg.mkPen("b"))
         self.view.addItem(self.vLine, ignoreBounds=True)
         self.view.addItem(self.hLine, ignoreBounds=True)
-        self.h_curve = self.pg_hdl_hline.plot(pen="b")
+        self.h_curves = {}
+        self.v_curves = {}
+        self._line_cut_keys = None
         self.pg_hdl_hline.setLabel("bottom", "Energy", units="keV")
         self.pg_hdl_hline.setLabel("left", "Intensity (a.u.)")
-        self.v_curve = self.pg_hdl_vline.plot(pen="r")
         self.pg_hdl_vline.setLabel("left", "Time", units="s")
         self.pg_hdl_vline.setLabel("bottom", "Intensity (a.u.)")
         self.zoomin_image = pg.ImageItem()
@@ -848,14 +952,15 @@ class ViewerView(QMainWindow, Ui_MainWindow):
             x = int(mouse_point.x())
             y = int(mouse_point.y())
             if 0 <= x < self.image.shape[1] and 0 <= y < self.image.shape[0]:
-                horizontal_data = self.image[y, :]
-                vertical_data = self.image[:, x]
-                x_positions = self.results["x_axis"]["value"][0 : horizontal_data.size]
-                y_positions = self.results["t_axis"][0 : vertical_data.size]
+                x_positions = self.results["x_axis"]["value"][0 : self.image.shape[1]]
+                y_positions = self.results["t_axis"][0 : self.image.shape[0]]
                 y_positions = y_positions[::-1]
 
-                self.h_curve.setData(x_positions, horizontal_data)
-                self.v_curve.setData(vertical_data, y_positions)
+                sources = self._line_cut_sources()
+                self._ensure_line_cut_curves(sources)
+                for key, image in sources.items():
+                    self.h_curves[key].setData(x_positions, image[y, :])
+                    self.v_curves[key].setData(image[:, x], y_positions)
                 self.update_roi(None, position=(x, y))
 
                 pos_value = self.results["x_axis"]["value"][x]
@@ -886,6 +991,98 @@ class ViewerView(QMainWindow, Ui_MainWindow):
                     )
                     self.pg_hdl_hline.setLabel("bottom", "Delay", units=unit)
             self.update_zoomed_view()
+
+    def _line_cut_sources(self):
+        """Images whose line cuts are drawn, keyed by signal, in results order.
+
+        Only the displayed signal is cut for the raw target (its channels live
+        on different scales); normalized targets overlay every signal so that
+        ch1/ch0 and ch2/ch0 can be compared directly.
+        """
+        selected = self.get_selected_signal()
+        signals = self.results.get("signals") or {}
+        if self.results.get("target") == "raw" or len(signals) <= 1:
+            return {selected: self.image}
+        sources = {}
+        for key, sig in signals.items():
+            if key == selected:
+                sources[key] = self.image
+            elif sig.get("diff") is not None:
+                sources[key] = np.flipud(sig["diff"].T)
+        return sources
+
+    def _ensure_line_cut_curves(self, sources):
+        """(Re)create one horizontal and one vertical cut curve per signal.
+
+        Single signal: the historical blue/red curves.  Several signals: one
+        colour per signal with a legend; the displayed signal is drawn thicker.
+        Because the signals can differ in magnitude (ch1/ch0 vs ch2/ch0), the
+        first signal keeps the main intensity axis and the others get their
+        own scale on a twin axis (right for the horizontal cut, top for the
+        vertical cut) coloured like their curves.
+        """
+        keys = tuple(sources)
+        multi = len(keys) > 1
+        selected = self.get_selected_signal()
+        if keys != self._line_cut_keys:
+            self._line_cut_keys = keys
+            labels = {k: s.get("short_label", k) for k, s in (self.results.get("signals") or {}).items()}
+            twins = {}
+            for hdl, side in ((self.pg_hdl_hline, "right"), (self.pg_hdl_vline, "top")):
+                hdl.clear()
+                twin = twin_axis(hdl, side, create=multi)
+                if twin is not None:
+                    twin.clear()
+                    twin.setVisible(multi)
+                twins[side] = twin if multi else None
+                if multi:
+                    hdl.addLegend()  # must exist before plot(name=...) for auto-registration
+                legend = hdl.plotItem.legend
+                if legend is not None:
+                    legend.setVisible(multi)
+            self.h_curves, self.v_curves = {}, {}
+            for idx, key in enumerate(keys):
+                name = labels.get(key, key) if multi else None
+                h_target = twins["right"] if idx else self.pg_hdl_hline
+                v_target = twins["top"] if idx else self.pg_hdl_vline
+                self.h_curves[key] = h_target.plot(pen="b", name=name)
+                self.v_curves[key] = v_target.plot(pen="r", name=name)
+            self._label_line_cut_axes(keys, labels, twins)
+        if multi:
+            for idx, key in enumerate(keys):
+                pen = pg.mkPen(SIGNAL_CUT_COLORS[idx % len(SIGNAL_CUT_COLORS)],
+                               width=2 if key == selected else 1)
+                self.h_curves[key].setPen(pen)
+                self.v_curves[key].setPen(pen)
+
+    def _label_line_cut_axes(self, keys, labels, twins):
+        """Label (and colour) the intensity axes of both line-cut plots.
+
+        One signal: plain ``Intensity (a.u.)`` in the default colour.  Several:
+        the main axis carries the first signal and the twin axis the others
+        (``ch1 (a.u.)`` / ``ch2 (a.u.)``), each in the colour its curves are
+        drawn with.
+        """
+        base = "Intensity (a.u.)"
+        panels = (
+            (self.pg_hdl_hline, "left", twins.get("right")),
+            (self.pg_hdl_vline, "bottom", twins.get("top")),
+        )
+        for hdl, main_side, twin in panels:
+            main_axis = hdl.plotItem.getAxis(main_side)
+            if twin is None:
+                hdl.setLabel(main_side, base)
+                main_axis.setPen()
+                main_axis.setTextPen()
+                continue
+            first_color = SIGNAL_CUT_COLORS[0]
+            rest_color = SIGNAL_CUT_COLORS[1 % len(SIGNAL_CUT_COLORS)]
+            hdl.setLabel(main_side, f"{labels.get(keys[0], keys[0])} (a.u.)")
+            main_axis.setPen(first_color)
+            main_axis.setTextPen(first_color)
+            twin.setLabel(f"{', '.join(labels.get(k, k) for k in keys[1:])} (a.u.)")
+            twin.axis.setPen(rest_color)
+            twin.axis.setTextPen(rest_color)
 
     def update_zoomed_view(self):
         if self.roi is None:
@@ -929,6 +1126,7 @@ class ViewerView(QMainWindow, Ui_MainWindow):
         keys = [
             "comboBox_cmap",
             "comboBox_target",
+            "comboBox_channel2signal_method",
             "lineEdit_rawfolder",
             "radioButton_sync_time",
             "doubleSpinBox_sync_time_us",

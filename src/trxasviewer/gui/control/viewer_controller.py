@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QObject, QThread, QTimer
 
+from trxasviewer.core.dataset import select_signal
 from trxasviewer.core.file_io import (
     scan_data_folder, get_scan_type, is_recently_modified, _statx_get_size, _statx_sync_dir,
 )
@@ -121,7 +122,9 @@ class ViewerController(QObject):
     def on_save(self, kwargs: dict):
         if self._model.result is None:
             return
-        self._save_worker.setup(self._model.result, kwargs)
+        # Save with the signal shown in the viewer mirrored at the top level.
+        results = select_signal(self._model.result, kwargs.get("signal"))
+        self._save_worker.setup(results, kwargs)
         self._view.set_save_in_progress(True)
         self._save_worker.start_save.emit()
 
@@ -141,6 +144,7 @@ class ViewerController(QObject):
             "norm_kwargs": self._view.get_normalization_subgs_kwargs(),
             "binning_kwargs": self._view.get_binning_kwargs(),
             "kinetics_kwargs": self._view.get_kinetics_kwargs(),
+            "signal_method": self._view.get_signal_method(),
             "cache_folder": self._model.cache_folder,
         }
         self._model.loading_started.emit()
