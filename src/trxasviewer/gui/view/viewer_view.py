@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QByteArray, QDir, QTimer, Qt, Signal
+from PySide6.QtCore import QByteArray, QSortFilterProxyModel, Qt, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -17,7 +17,6 @@ from PySide6.QtWidgets import (
     QDialog,
     QDoubleSpinBox,
     QFileDialog,
-    QFileSystemModel,
     QLineEdit,
     QMainWindow,
     QMessageBox,
@@ -39,7 +38,7 @@ from trxasviewer.gui.view.generated_ui import Ui_MainWindow
 from trxasviewer.gui.view.widgets import (
     VlockedRectROI,
     SaveOptionsDialog,
-    DatasetFilterModel,
+    DatasetListModel,
     show_error_dialog,
     show_warning_dialog,
 )
@@ -87,11 +86,13 @@ class ViewerView(QMainWindow, Ui_MainWindow):
 
         self.setup_imageview()
         self.update_colormap()
-        self.fs_model = QFileSystemModel()
-        self.fs_model.setRootPath(QDir.homePath())
-        self.proxy_model = DatasetFilterModel()
-        self.proxy_model.setSourceModel(self.fs_model)
+        self.dataset_model = DatasetListModel(self)
+        self.proxy_model = QSortFilterProxyModel(self)  # click-to-sort on the column headers
+        self.proxy_model.setSourceModel(self.dataset_model)
+        self.proxy_model.setSortRole(DatasetListModel.SORT_ROLE)
         self.treeView_fs.setModel(self.proxy_model)
+        self.treeView_fs.setRootIsDecorated(False)  # a flat list of files
+        self.treeView_fs.setUniformRowHeights(True)  # skips re-measuring every row on updates
         self.treeView_fs.setColumnWidth(0, 200)
         self.treeView_fs.setSortingEnabled(True)
 
@@ -139,11 +140,6 @@ class ViewerView(QMainWindow, Ui_MainWindow):
             self.spinBox_syncbunch_number.setValue(syncbunch)
         self.update_kinetics_signal()
         self._refresh_signal_selector_preview()
-
-        self.timer = QTimer(self)
-        self.timer.setInterval(1000)
-        self.timer.timeout.connect(self.refresh_filesystem)
-        self.timer.start()
 
     # -------------------------------------------------------------------------
     # Display methods — called by controller via model signals
@@ -302,13 +298,17 @@ class ViewerView(QMainWindow, Ui_MainWindow):
     def update_folder_ui(self, path: Path, combos: list, folder_index):
         self.lineEdit_rawfolder.setText(str(path))
         self.folder_index = folder_index
-        self.proxy_model.set_root_path(path)
-        self.proxy_model.update_type_db(folder_index.type_db)
+        self.update_dataset_list(folder_index.type_db)
         self.refresh_prefix_combos(combos)  # keeps the current prefix on a rescan
-        new_index = self.fs_model.setRootPath(str(path))
-        proxy_new_root = self.proxy_model.mapFromSource(new_index)
-        self.treeView_fs.setRootIndex(proxy_new_root)
         self.treeView_fs.sortByColumn(0, Qt.AscendingOrder)
+
+    def update_dataset_list(self, type_db: dict):
+        """List the folder's dataset files in the tree; rows already listed keep their selection."""
+        self.dataset_model.set_files(type_db)
+
+    def refresh_dataset_stats(self):
+        """Re-read the sizes and dates shown in the tree (and re-sort if sorted by them)."""
+        self.dataset_model.refresh_stats()
 
     def refresh_prefix_combos(self, combos: list):
         """Update prefix combobox when new scan prefixes are discovered."""
@@ -476,21 +476,8 @@ class ViewerView(QMainWindow, Ui_MainWindow):
     def _on_selection_changed(self, selected, deselected):
         if not self.radioButton_selection_by_mouse.isChecked():
             return
-        indexes = self.treeView_fs.selectionModel().selectedIndexes()
-        file_paths = []
-        for proxy_index in indexes:
-            if proxy_index.column() != 0:
-                continue
-            source_index = self.proxy_model.mapToSource(proxy_index)
-            if source_index.isValid():
-                file_paths.append(self.fs_model.filePath(source_index))
-        if file_paths and self.folder_index is None:
-            self.show_warning(
-                "No Raw Data Folder Selected",
-                "Please select a raw data folder before choosing files.",
-            )
-            self._on_folder_button_clicked()
-            return
+        rows = self.treeView_fs.selectionModel().selectedRows(0)
+        file_paths = [self.dataset_model.file_path(self.proxy_model.mapToSource(i).row()) for i in rows]
         self.files_selected.emit(file_paths)
 
     def _on_save_clicked(self):
@@ -757,9 +744,6 @@ class ViewerView(QMainWindow, Ui_MainWindow):
             self.update_status(msg, timeout=8000)
             return
         self.folder_selected.emit(raw_folder)
-
-    def refresh_filesystem(self):
-        self.proxy_model.invalidate()
 
     def show_status(self, msg, level=logging.INFO, timeout=5000):
         """Internal alias kept for backward compatibility (e.g. worker error callbacks)."""

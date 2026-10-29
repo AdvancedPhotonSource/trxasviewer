@@ -237,3 +237,130 @@ def test_selection_survives_switching_between_targets(view):
     assert view.get_selected_signal() == "ch2"  # still available -> kept
     view.update_image(_results(("avg",)))
     assert view.get_selected_signal() == "avg"  # gone -> primary
+
+
+# ---------------------------------------------------------------------------
+# Dataset list behind the file tree (mouse selection)
+# ---------------------------------------------------------------------------
+import os
+from pathlib import Path
+
+from PySide6.QtCore import QItemSelectionModel, QPersistentModelIndex, Qt
+
+from trxasviewer.gui.view.widgets import DatasetListModel
+
+
+def _names(model):
+    return [model.index(r, 0).data() for r in range(model.rowCount())]
+
+
+def _tree_names(view):
+    proxy, root = view.proxy_model, view.treeView_fs.rootIndex()
+    return [proxy.index(r, 0, root).data() for r in range(proxy.rowCount(root))]
+
+
+def _select_tree_rows(view, rows):
+    proxy, root = view.proxy_model, view.treeView_fs.rootIndex()
+    selection = view.treeView_fs.selectionModel()
+    for r in rows:
+        selection.select(proxy.index(r, 0, root),
+                         QItemSelectionModel.Select | QItemSelectionModel.Rows)
+
+
+def _selected_tree_names(view):
+    return sorted(i.data() for i in view.treeView_fs.selectionModel().selectedRows(0))
+
+
+def _folder_index(type_db):
+    return SimpleNamespace(type_db=type_db, get_index_range=lambda prefix, scan_type: (0, 1))
+
+
+def test_dataset_list_shows_only_exafs_and_laserd_files(qtbot):
+    model = DatasetListModel()
+    model.set_files({"/d/scan-00001": "exafs", "/d/notes-00001": "invalid", "/d/scan-00002": "laserd"})
+    assert _names(model) == ["scan-00001", "scan-00002"]
+    assert [model.index(r, 2).data() for r in range(2)] == ["exafs", "laserd"]
+    assert model.file_path(1) == "/d/scan-00002"
+
+
+def test_dataset_list_inserts_new_files_without_disturbing_existing_rows(qtbot):
+    """A model reset would invalidate existing rows and drop the user's selection."""
+    model = DatasetListModel()
+    model.set_files({"/d/scan-00001": "exafs"})
+    first = QPersistentModelIndex(model.index(0, 0))
+    model.set_files({"/d/scan-00001": "exafs", "/d/scan-00002": "exafs"})
+    assert _names(model) == ["scan-00001", "scan-00002"]
+    assert first.isValid() and first.data() == "scan-00001"
+
+
+def test_dataset_list_rescan_drops_deleted_files_and_keeps_the_rest(qtbot):
+    model = DatasetListModel()
+    model.set_files({"/d/scan-00001": "exafs", "/d/scan-00002": "exafs"})
+    second = QPersistentModelIndex(model.index(1, 0))
+    model.set_files({"/d/scan-00002": "exafs"})
+    assert _names(model) == ["scan-00002"]
+    assert second.isValid() and second.data() == "scan-00002"
+
+
+def test_dataset_list_refresh_signals_only_the_files_that_changed(qtbot, tmp_path):
+    """Signalling every row makes the tree re-measure and the proxy re-sort them all each tick."""
+    paths = [tmp_path / f"scan-{i:05d}" for i in (1, 2, 3)]
+    for p in paths:
+        p.write_text("x")
+    model = DatasetListModel()
+    model.set_files({str(p): "exafs" for p in paths})
+    changed = []
+    model.dataChanged.connect(lambda tl, br, roles=(): changed.append((tl.row(), br.row())))
+    model.refresh_stats()
+    assert changed == []
+    paths[1].write_text("still being written")
+    model.refresh_stats()
+    assert changed == [(1, 1)]
+
+
+@pytest.mark.parametrize("column, expected", [
+    # 10 B < 300 B < 2000 B, although as text "1.95 KB" < "10.00 B" < "300.00 B"
+    (1, ["scan-00001", "scan-00002", "scan-00003"]),
+    # mtimes run opposite to the names
+    (3, ["scan-00003", "scan-00002", "scan-00001"]),
+])
+def test_tree_sorts_size_and_date_columns_by_value(view, tmp_path, column, expected):
+    sizes_mtimes = {"scan-00002": (300, 2000), "scan-00003": (2000, 1000), "scan-00001": (10, 3000)}
+    type_db = {}
+    for name, (size, mtime) in sizes_mtimes.items():  # inserted out of order on purpose
+        path = tmp_path / name
+        path.write_bytes(b"x" * size)
+        os.utime(path, (mtime, mtime))
+        type_db[str(path)] = "exafs"
+    view.update_folder_ui(tmp_path, [], _folder_index(type_db))
+    view.treeView_fs.sortByColumn(column, Qt.AscendingOrder)
+    assert _tree_names(view) == expected
+
+
+def test_selecting_tree_rows_emits_their_file_paths(view, qtbot, tmp_path):
+    paths = [str(tmp_path / f"setup-full-{i:05d}") for i in (1, 2, 3)]
+    for p in paths:
+        Path(p).write_text("x")
+    view.update_folder_ui(tmp_path, [], _folder_index({p: "exafs" for p in paths}))
+    qtbot.waitUntil(lambda: len(_tree_names(view)) == 3, timeout=2000)
+    view.radioButton_selection_by_mouse.setChecked(True)
+    emitted = []
+    view.files_selected.connect(emitted.append)
+    _select_tree_rows(view, [0, 2])
+    assert sorted(emitted[-1]) == [paths[0], paths[2]]
+
+
+def test_rescan_adds_new_scans_and_keeps_the_tree_selection(view, qtbot, tmp_path):
+    paths = [str(tmp_path / f"setup-full-{i:05d}") for i in (1, 2)]
+    for p in paths:
+        Path(p).write_text("x")
+    view.update_folder_ui(tmp_path, [], _folder_index({paths[0]: "exafs"}))
+    qtbot.waitUntil(lambda: len(_tree_names(view)) == 1, timeout=2000)
+    view.radioButton_selection_by_mouse.setChecked(True)
+    _select_tree_rows(view, [0])
+
+    with qtbot.assertNotEmitted(view.files_selected):
+        view.update_folder_ui(tmp_path, [], _folder_index({p: "exafs" for p in paths}))
+        qtbot.waitUntil(lambda: len(_tree_names(view)) == 2, timeout=2000)
+    assert _tree_names(view) == ["setup-full-00001", "setup-full-00002"]
+    assert _selected_tree_names(view) == ["setup-full-00001"]

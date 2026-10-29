@@ -184,6 +184,7 @@ class ViewerController(QObject):
             return
         self._discover_new_files()
         self._check_selected_file_sizes()
+        self._view.refresh_dataset_stats()
 
     def _discover_new_files(self):
         folder = self._folder_index.folder
@@ -217,7 +218,7 @@ class ViewerController(QObject):
                     except (ValueError, IndexError):
                         pass
         if new_valid:
-            self._view.proxy_model.update_type_db(self._folder_index.type_db)
+            self._view.update_dataset_list(self._folder_index.type_db)
             self._view.refresh_prefix_combos(self._folder_index.get_experiment_types())
         # Cache the now-complete predecessor files in the background (daemon threads).
         if newly_completed:

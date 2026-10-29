@@ -120,6 +120,7 @@ The view's signal selector (`comboBox_channel_num`) is refilled from `results["s
 - **CacheWorker**: spawns multiprocessing workers to pre-build NPZ caches
 - **SaveWorker**: writes results to disk in a QThread (keeps GUI responsive)
 - **`_watch_timer`** (2 s): polls for new files and file size changes using `statx(AT_STATX_FORCE_SYNC)` to bypass NFS attribute cache
+- The file tree (mouse selection) shows `DatasetListModel` rows fed from the `FolderIndex` the watch keeps up to date — not `QFileSystemModel`, whose inotify-based updates never see files written by another NFS client (the DAQ host)
 
 ### Caching
 

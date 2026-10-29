@@ -5,8 +5,12 @@
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+from PySide6.QtCore import Qt
+
 from trxasviewer.gui.control.viewer_controller import ViewerController
 from trxasviewer.gui.model.viewer_model import ViewerModel
+from trxasviewer.gui.view.viewer_view import ViewerView
 
 
 def _write_scan_file(path: Path, index: int = 65) -> None:
@@ -30,11 +34,8 @@ def _write_scan_file(path: Path, index: int = 65) -> None:
 def test_on_folder_selected_resolves_relative_path(qtbot, tmp_path, monkeypatch):
     """A relative --rawfolder path must be resolved to an absolute path.
 
-    QFileSystemModel.filePath() always returns canonicalized absolute paths,
-    so a relative (or symlink-containing) root leaves DatasetFilterModel's
-    type_db keyed differently from what the tree view queries — the root
-    index then fails to map and the tree renders empty (see
-    DatasetFilterModel.set_root_path's docstring).
+    Every path in the folder index — the files listed in the tree and handed
+    to the workers — then stays valid whatever the working directory.
     """
     data_dir = tmp_path / "data"
     data_dir.mkdir()
@@ -57,6 +58,61 @@ def test_on_folder_selected_resolves_relative_path(qtbot, tmp_path, monkeypatch)
         assert folder_index.type_db
         for key in folder_index.type_db:
             assert Path(key).is_absolute()
+    finally:
+        controller.shutdown()
+
+
+@pytest.fixture
+def real_view(qtbot, monkeypatch):
+    monkeypatch.setattr(ViewerView, "closeEvent", lambda self, event: event.accept())
+    view = ViewerView(autoload=False)
+    qtbot.addWidget(view)
+    return view
+
+
+def _tree_names(view):
+    proxy, root = view.proxy_model, view.treeView_fs.rootIndex()
+    return [proxy.index(r, 0, root).data() for r in range(proxy.rowCount(root))]
+
+
+def test_new_scan_shows_in_tree_right_after_the_watch_tick(qtbot, tmp_path, real_view):
+    """The file tree must follow the controller's folder watch, not Qt's file watcher.
+
+    On NFS a file written by another host (the DAQ) raises no inotify event, so a
+    tree fed by QFileSystemModel never shows it. The tree is checked straight after
+    the watch tick, before Qt's event loop could deliver any file-system event.
+    """
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    _write_scan_file(data_dir / "setup-full-00065", 65)
+    controller = ViewerController(ViewerModel(), real_view)
+    try:
+        controller.on_folder_selected(data_dir)
+        qtbot.waitUntil(lambda: _tree_names(real_view) == ["setup-full-00065"], timeout=2000)
+        _write_scan_file(data_dir / "setup-full-00066", 66)
+        controller._discover_new_files()
+        assert _tree_names(real_view) == ["setup-full-00065", "setup-full-00066"]
+    finally:
+        controller.shutdown()
+
+
+def test_watch_tick_resorts_the_tree_as_a_scan_grows(tmp_path, real_view):
+    """A scan being written grows; the tree's Size column, and a sort on it, must follow."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    _write_scan_file(data_dir / "setup-full-00065", 65)
+    _write_scan_file(data_dir / "setup-full-00066", 66)
+    with open(data_dir / "setup-full-00066", "a") as f:
+        f.write("7004 1 1\n" * 100)
+    controller = ViewerController(ViewerModel(), real_view)
+    try:
+        controller.on_folder_selected(data_dir)
+        real_view.treeView_fs.sortByColumn(1, Qt.DescendingOrder)  # largest first
+        assert _tree_names(real_view) == ["setup-full-00066", "setup-full-00065"]
+        with open(data_dir / "setup-full-00065", "a") as f:
+            f.write("7004 1 1\n" * 1000)
+        controller._on_watch_tick()
+        assert _tree_names(real_view) == ["setup-full-00065", "setup-full-00066"]
     finally:
         controller.shutdown()
 

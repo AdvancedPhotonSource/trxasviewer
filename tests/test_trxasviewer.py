@@ -38,7 +38,7 @@ def test_result_importable():
 def test_view_assets_importable():
     from trxasviewer.gui.view.generated_ui import Ui_MainWindow
     from trxasviewer.gui.view.widgets import (
-        VlockedRectROI, SaveOptionsDialog, DatasetFilterModel, _SignalLogHandler
+        VlockedRectROI, SaveOptionsDialog, DatasetListModel, _SignalLogHandler
     )
     from trxasviewer.gui.view.pg_plot import plot_kinetics_profile, plot_kinetics_error
     assert callable(plot_kinetics_profile)
