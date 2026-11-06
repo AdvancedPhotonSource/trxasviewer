@@ -127,6 +127,21 @@ def test_method_and_target_changes_request_reprocessing(view, qtbot):
         view.comboBox_target.setCurrentText("raw")
 
 
+def test_outlier_threshold_starts_at_the_selected_methods_default(view):
+    assert view.comboBox_outlier_method.currentText() == "StandardDeviation"
+    assert view.doubleSpinBox_outlier_threshold.value() == pytest.approx(3.0)
+
+
+def test_switching_outlier_method_resets_threshold_to_its_default(view):
+    view.comboBox_outlier_method.setCurrentText("MedianAbsoluteDeviation")
+    assert view.doubleSpinBox_outlier_threshold.value() == pytest.approx(3.5)
+
+    view.doubleSpinBox_outlier_threshold.setValue(5.0)
+    view.comboBox_outlier_method.setCurrentText("StandardDeviation")
+    assert view.doubleSpinBox_outlier_threshold.value() == pytest.approx(3.0)
+    assert view.get_preprocessing_kwargs()["outlier_threshold"] == pytest.approx(3.0)
+
+
 def test_switching_signal_rerenders_without_reprocessing(view, qtbot):
     res = _results(("ch1", "ch2"), primary="ch1")
     view.update_image(res)

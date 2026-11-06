@@ -26,7 +26,12 @@ from PySide6.QtWidgets import (
 )
 
 from trxasviewer import __version__
-from trxasviewer.core.constants import RAW_SIGNAL_KEYS, SIGNAL_METHODS, signal_long_label
+from trxasviewer.core.constants import (
+    OUTLIER_THRESHOLD_DEFAULTS,
+    RAW_SIGNAL_KEYS,
+    SIGNAL_METHODS,
+    signal_long_label,
+)
 from trxasviewer.core.dataset import select_signal
 from trxasviewer.core.utilities import (
     format_time,
@@ -105,6 +110,7 @@ class ViewerView(QMainWindow, Ui_MainWindow):
         self.comboBox_channel_num.currentIndexChanged.connect(self._on_signal_selected)
         self.comboBox_channel2signal_method.currentIndexChanged.connect(self._on_signal_method_changed)
         self.comboBox_target.currentIndexChanged.connect(self._on_target_changed)
+        self.comboBox_outlier_method.currentTextChanged.connect(self._on_outlier_method_changed)
         self.pushButton_replot.clicked.connect(self._on_replot_clicked)
         self.pushButton_select_savefname.clicked.connect(self._on_save_clicked)
         self.comboBox_fileindex_prefix.currentIndexChanged.connect(self.update_fileindex)
@@ -140,6 +146,7 @@ class ViewerView(QMainWindow, Ui_MainWindow):
             self.spinBox_syncbunch_number.setValue(syncbunch)
         self.update_kinetics_signal()
         self._refresh_signal_selector_preview()
+        self._on_outlier_method_changed(self.comboBox_outlier_method.currentText())
 
     # -------------------------------------------------------------------------
     # Display methods — called by controller via model signals
@@ -399,6 +406,10 @@ class ViewerView(QMainWindow, Ui_MainWindow):
         self._refresh_signal_selector_preview()
         self.replot_requested.emit()
 
+    def _on_outlier_method_changed(self, method):
+        # MAD and SD thresholds have different sensible values, so a switch resets it.
+        self.doubleSpinBox_outlier_threshold.setValue(OUTLIER_THRESHOLD_DEFAULTS[method])
+
     def get_preprocessing_kwargs(self):
         remove_outlier = self.checkBox_outlier.isChecked()
         if remove_outlier:
@@ -618,8 +629,9 @@ class ViewerView(QMainWindow, Ui_MainWindow):
             "  StandardDeviation       — assumes Gaussian noise"
         )
         self.doubleSpinBox_outlier_threshold.setToolTip(
-            "Detection threshold in units of MAD or standard deviations.\n"
-            "Lower values remove more shots. Typical range: 3–6."
+            "Detection threshold in standard deviations (for MAD, σ = 1.4826 × MAD).\n"
+            "Lower values remove more shots. Defaults: 3.5 for MAD, 3.0 for StandardDeviation;\n"
+            "switching the method resets the threshold to that method's default."
         )
 
         # --- colormap & zoom ROI ---

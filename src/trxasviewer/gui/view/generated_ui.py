@@ -563,7 +563,7 @@ class Ui_MainWindow(object):
 
         self.doubleSpinBox_outlier_threshold = QDoubleSpinBox(self.groupBox_3)
         self.doubleSpinBox_outlier_threshold.setObjectName(u"doubleSpinBox_outlier_threshold")
-        self.doubleSpinBox_outlier_threshold.setValue(4.000000000000000)
+        self.doubleSpinBox_outlier_threshold.setValue(3.000000000000000)
 
         self.gridLayout_21.addWidget(self.doubleSpinBox_outlier_threshold, 1, 4, 1, 1)
 
@@ -1039,7 +1039,7 @@ class Ui_MainWindow(object):
         self.checkBox_outlier.setToolTip(u"Detect and replace outlier bunches in the background channel before normalization.")
         self.comboBox_channel2signal_method.setToolTip(u"How the two sample channels become the signal: one averaged signal (ch1+ch2)/2ch0, or ch1/ch0 and ch2/ch0 kept separate (no average, since the two DAQs record different kinds of signal) and overlaid on twin axes so they can be compared.")
         self.comboBox_outlier_method.setToolTip(u"Outlier detection statistic: Median Absolute Deviation or Standard Deviation.")
-        self.doubleSpinBox_outlier_threshold.setToolTip(u"Number of MAD/std-dev units beyond which a bunch is flagged as an outlier.")
+        self.doubleSpinBox_outlier_threshold.setToolTip(u"Number of standard deviations (for MAD, \u03c3 = 1.4826 \u00d7 MAD) beyond which a bunch is flagged as an outlier.")
 
         # Ground State Normalization and Binning
         self.comboBox_groundstate_method.setToolTip(u"How the pre-time-zero ground state is averaged: orbital-average (whole orbits before time-zero) or bunch-average (nearby bunches).")

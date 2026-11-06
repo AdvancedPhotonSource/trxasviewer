@@ -43,3 +43,11 @@ def signal_short_label(key):
     """Return the concise label of signal ``key`` (e.g. ``"ch1"``), used on
     axes and in legends when several signals are overlaid."""
     return SIGNAL_SHORT_LABELS.get(key, key)
+
+
+# Default outlier-rejection threshold, in standard deviations, for each
+# ``outlier_method`` of :func:`~trxasviewer.core.utilities.remove_outlier`.
+OUTLIER_THRESHOLD_DEFAULTS = {
+    "MedianAbsoluteDeviation": 3.5,
+    "StandardDeviation": 3.0,
+}
