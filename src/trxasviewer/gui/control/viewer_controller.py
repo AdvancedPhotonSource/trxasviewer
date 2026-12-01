@@ -7,8 +7,9 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QObject, QThread, QTimer
 
+from trxasviewer.core.dataset import select_signal
 from trxasviewer.core.file_io import (
-    scan_data_folder, get_scan_type, _statx_get_size, _statx_sync_dir,
+    scan_data_folder, get_scan_type, is_recently_modified, _statx_get_size, _statx_sync_dir,
 )
 from trxasviewer.gui.control.workers import AverageWorker, CacheWorker, SaveWorker
 from trxasviewer.gui.model.viewer_model import ViewerModel
@@ -36,6 +37,10 @@ class ViewerController(QObject):
         self._save_thread.start()
 
         self._folder_index = None
+        self._cache_worker = None
+        # Superseded CacheWorkers still running; held so their QThreads aren't
+        # destroyed mid-run (Qt aborts the process if that happens).
+        self._stale_cache_workers: set = set()
         self._file_sizes: dict = {}
         self._is_loading: bool = False
         self._watch_timer = QTimer(self)
@@ -117,7 +122,9 @@ class ViewerController(QObject):
     def on_save(self, kwargs: dict):
         if self._model.result is None:
             return
-        self._save_worker.setup(self._model.result, kwargs)
+        # Save with the signal shown in the viewer mirrored at the top level.
+        results = select_signal(self._model.result, kwargs.get("signal"))
+        self._save_worker.setup(results, kwargs)
         self._view.set_save_in_progress(True)
         self._save_worker.start_save.emit()
 
@@ -137,6 +144,7 @@ class ViewerController(QObject):
             "norm_kwargs": self._view.get_normalization_subgs_kwargs(),
             "binning_kwargs": self._view.get_binning_kwargs(),
             "kinetics_kwargs": self._view.get_kinetics_kwargs(),
+            "signal_method": self._view.get_signal_method(),
             "cache_folder": self._model.cache_folder,
         }
         self._model.loading_started.emit()
@@ -149,8 +157,16 @@ class ViewerController(QObject):
         file_paths = self._folder_index.get_valid_filepaths()
         if file_paths:
             num_workers = min(max(2, os.cpu_count() // 2), len(file_paths))
+            self._retire_cache_worker()
             self._cache_worker = CacheWorker(file_paths, num_workers, self._model.cache_folder)
             self._cache_worker.start()
+
+    def _retire_cache_worker(self):
+        worker = self._cache_worker
+        if worker is None or not worker.isRunning():
+            return
+        self._stale_cache_workers.add(worker)
+        worker.finished.connect(lambda: self._stale_cache_workers.discard(worker))
 
     def _on_worker_finished(self):
         results = self._avg_worker.get_results()
@@ -168,6 +184,7 @@ class ViewerController(QObject):
             return
         self._discover_new_files()
         self._check_selected_file_sizes()
+        self._view.refresh_dataset_stats()
 
     def _discover_new_files(self):
         folder = self._folder_index.folder
@@ -185,6 +202,8 @@ class ViewerController(QObject):
             if key in self._folder_index.type_db:
                 continue
             scan_type = get_scan_type(entry)
+            if scan_type == "invalid" and is_recently_modified(entry):
+                continue  # header may still be being written; re-check next tick
             self._folder_index.add_entry(entry, scan_type)
             if scan_type in ("exafs", "laserd"):
                 new_valid = True
@@ -199,7 +218,7 @@ class ViewerController(QObject):
                     except (ValueError, IndexError):
                         pass
         if new_valid:
-            self._view.proxy_model.update_type_db(self._folder_index.type_db)
+            self._view.update_dataset_list(self._folder_index.type_db)
             self._view.refresh_prefix_combos(self._folder_index.get_experiment_types())
         # Cache the now-complete predecessor files in the background (daemon threads).
         if newly_completed:
@@ -209,6 +228,8 @@ class ViewerController(QObject):
                 threading.Thread(
                     target=create_trxas_cache,
                     args=(path, self._model.cache_folder),
+                    # Its successor appeared, so it's complete even if just written.
+                    kwargs={"skip_recent": False},
                     daemon=True,
                 ).start()
 

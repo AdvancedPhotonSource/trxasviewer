@@ -24,9 +24,14 @@ Features
   zoom-in ROI
 * Flexible time-binning: linear, logarithmic, or manual multi-level binning
 * Ground-state subtraction: bunch-average or orbital-average methods
+* Per-channel signals: process the two sample DAQs (ch1, ch2) as one averaged
+  signal or side by side as ch1/ch0 and ch2/ch0, with overlaid line cuts and
+  kinetics for direct comparison
 * Kinetics extraction: up to four user-defined energy ROIs with interactive
   drag handles on the 2-D map, ±1σ error bars from scan-to-scan variance
-* Outlier removal: median absolute deviation (MAD) or standard deviation
+* Outlier fixing: outlier bunches detected on the background channel by scaled
+  median absolute deviation or standard deviation, then interpolated from the
+  neighbouring bunches
 * Multiple output formats: NumPy NPZ, HDF5, OriginLab CSV, PNG/PDF plots
 * Background saving thread — GUI stays responsive during export
 
@@ -95,8 +100,10 @@ plain Python scripts or Jupyter notebooks without launching the GUI:
         norm_kwargs={"sync_type": "bunch", "sync_value": 1820,
                      "gs_method": "bunch-average", "gs_value": 5},
         binning_kwargs={"method": "Linear", "lin_num": 5},
+        signal_method="separated",     # ch1/ch0 and ch2/ch0; default "averaged" -> (ch1+ch2)/2ch0
     )
-    print(results["diff"].shape)   # (n_energy, n_time)
+    print(results["diff"].shape)                    # (n_energy, n_time), primary signal (ch1/ch0 here)
+    print(results["signals"]["ch1"]["diff"].shape)  # ch1/ch0 alone
 
 A full worked example covering single-file loading, multi-file averaging,
 SVD, plotting, and saving is in ``examples/analyze_trxas.py``.

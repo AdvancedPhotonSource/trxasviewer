@@ -90,13 +90,49 @@ def plot_results(results, folder=None):
         folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
 
+    _plot_signal_results(folder, results, suffix="")
+
+    # With several signals (signal_method="separated"), also write one set of
+    # figures per signal and one kinetics figure overlaying all of them.
+    signals = results.get("signals") or {}
+    if len(signals) > 1:
+        from .dataset import select_signal  # deferred to avoid circular import
+
+        for key in signals:
+            _plot_signal_results(folder, select_signal(results, key), suffix=f"_{key}")
+        combined = {}
+        # The signals can differ in magnitude (ch1/ch0 vs ch2/ch0): the first
+        # keeps the left axis, the others share a twin axis on the right.
+        for sig_idx, (key, sig) in enumerate(signals.items()):
+            for roi, value in (sig.get("kinetics") or {}).items():
+                combined[f"{roi}_{key}"] = {
+                    "profile": value["profile"],
+                    "long_label": f"{value['long_label']} [{sig.get('short_label', key)}]",
+                    "axis": min(sig_idx, 1),
+                }
+        if combined:
+            labels = [sig.get("short_label", key) for key, sig in signals.items()]
+            y_labels = {
+                0: f"{labels[0]} (a.u.)",
+                1: f"{', '.join(labels[1:])} (a.u.)",
+            }
+            plot_kinetics(folder / "kinetics_all_signals", combined, y_labels=y_labels)
+
+
+def _plot_signal_results(folder, results, suffix=""):
+    """Write the 2-D maps and kinetics figure of the top-level arrays of ``results``."""
     x_axis = results["x_axis"]
     t_axis = results["t_axis"]
-    plot_2d_scan(folder / "data_full", results["data"], x_axis, t_axis)
+    # Only a ground-state-subtracted result has the map before subtraction and a
+    # difference map (centred on zero); "raw" and "normalized" hold a single map.
+    is_difference = results.get("target", "normalized-GS") == "normalized-GS"
+    if results["data"] is not None:
+        plot_2d_scan(folder / f"data_full{suffix}", results["data"], x_axis, t_axis)
     plot_2d_scan(
-        folder / "data_diff", results["diff"], x_axis, t_axis, force_symmetry=True
+        folder / f"data_diff{suffix}", results["diff"], x_axis, t_axis, force_symmetry=is_difference
     )
-    plot_kinetics(folder / "kinetics", results["kinetics"])
+    if results["kinetics"]:  # none without an enabled ROI or below normalized-GS
+        plot_kinetics(folder / f"kinetics{suffix}", results["kinetics"])
 
 
 def plot_2d_scan(save_name, diff, x_axis_obj, t_axis, title=None, force_symmetry=False):
@@ -221,7 +257,7 @@ def plot_2d_scan_equal_energy(
     plt.close(fig)
 
 
-def plot_kinetics(save_name, data_list):
+def plot_kinetics(save_name, data_list, y_labels=None):
     """
     Plot Delay vs Intensity curves with optional error bars for each trace.
 
@@ -233,26 +269,37 @@ def plot_kinetics(save_name, data_list):
         Dictionary where each value contains:
             - 'profile': 2D array of shape (2, N) or (3, N).
             - 'long_label': str, label for the curve.
+            - 'axis': optional, 0 (default) draws on the left y axis, 1 on a
+              twin y axis at the right (for signals of different magnitude).
+    y_labels : dict, optional
+        ``{0: left label, 1: right label}``; defaults to ``Intensity (a.u.)``.
 
     Returns
     -------
-    None
+    matplotlib.figure.Figure
+        The (already saved and closed) figure, mainly for inspection in tests.
     """
     _configure_matplotlib()
     import matplotlib.pyplot as plt
     markers = cycle(["o", "s", "D", "^", "v", "*", "P", "X"])
     colors = cycle(plt.cm.tab10.colors)
+    y_labels = {0: "Intensity (a.u.)", 1: "Intensity (a.u.)", **(y_labels or {})}
 
     fig, ax = plt.subplots(1, 1, figsize=(FIG_WIDTH, FIG_HEIGHT))
+    axes = {0: ax}
 
     for val in data_list.values():
         data = val["profile"]
         label = val["long_label"]
+        side = 1 if val.get("axis") else 0
+        if side not in axes:
+            axes[side] = ax.twinx()
+        target = axes[side]
         marker = next(markers)
         color = next(colors)
         t_axis, t_label = convert_time_array_human_readable(data["main"][0], "Time")
         if data["main"].shape[0] == 3:
-            ax.errorbar(
+            target.errorbar(
                 t_axis,
                 data["main"][1],
                 yerr=data["main"][2],
@@ -264,17 +311,25 @@ def plot_kinetics(save_name, data_list):
                 markersize=1,
             )
         else:
-            ax.plot(data["main"][0], data["main"][1], marker + "-", label=label, color=color)
+            target.plot(data["main"][0], data["main"][1], marker + "-", label=label, color=color)
 
     ax.set_xlabel(t_label)
-    ax.set_ylabel("Intensity (a.u.)")
-    ax.legend()
+    for side, target in axes.items():
+        target.set_ylabel(y_labels[side])
+    # one legend covering both axes
+    handles, labels = [], []
+    for target in axes.values():
+        h, l = target.get_legend_handles_labels()
+        handles += h
+        labels += l
+    ax.legend(handles, labels)
     ax.grid(True)
     plt.tight_layout()
     for ftype in FIG_TYPES:
         name = save_name.with_suffix(ftype)
         plt.savefig(name, dpi=SAVE_DPI)
     plt.close(fig)
+    return fig
 
 
 def describe_structure(obj, indent=0, max_elements=10):

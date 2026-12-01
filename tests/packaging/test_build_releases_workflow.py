@@ -59,7 +59,7 @@ def test_linux_job_uses_rockylinux_container():
 
 def test_macos_job_targets_macos14_and_signing_environment():
     job = _load_workflow()["jobs"]["macos-build"]
-    assert job["runs-on"] == "macos-14"
+    assert job["runs-on"] == "macos-15"
     assert job["environment"] == "macos-signing"
 
 

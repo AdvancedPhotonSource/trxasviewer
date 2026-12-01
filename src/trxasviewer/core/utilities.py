@@ -5,11 +5,15 @@ from functools import lru_cache
 
 import numpy as np
 from scipy.sparse import coo_array
-from scipy.stats import median_abs_deviation
 import logging
+
+from .constants import OUTLIER_THRESHOLD_DEFAULTS
 
 
 logger = logging.getLogger(__name__)
+
+# Converts a median absolute deviation to σ: the MAD of Gaussian noise is 0.6745 σ.
+MAD_TO_SIGMA = 1.482602218505602
 
 
 def construct_transform_mat(idx_mask, weights):
@@ -207,52 +211,72 @@ def format_time(input_time, as_string=True):
         return input_time, "s", scale
 
 
-def remove_outlier(xas_data_3d_input, outlier_method="MedianAbsoluteDeviation", outlier_threshold=1):
-    """Remove outlier shots from the background channel (ch0) of XAS data.
+def remove_outlier(xas_data_3d_input, outlier_method="ScaledMedianAbsoluteDeviation", outlier_threshold=None,
+                   return_count=False):
+    """Replace outlier bunches, detected on the background channel (ch0), in all channels.
 
-    Identifies rows where the background signal deviates beyond the threshold and
-    replaces them with NaN across all channels.
+    A bunch is an outlier when its ch0 value deviates from the row's median by more
+    than ``outlier_threshold`` standard deviations. ``"ScaledMedianAbsoluteDeviation"``
+    estimates σ robustly as 1.4826 × MAD (exact for Gaussian noise);
+    ``"StandardDeviation"`` uses the row's standard deviation.
+
+    Every channel of an outlier bunch is replaced by linear interpolation between
+    the nearest good bunches on either side in the same row (good: not an outlier
+    and finite in all channels), so runs of consecutive outliers and NaN gaps are
+    bridged. The bunch axis does not wrap: an outlier with good bunches on one side
+    only copies the nearest one, and a row with no good bunch is left unchanged.
 
     Args:
-        xas_data_3d_input: Shape ``(num_rows, num_channel, total_bunches)`` float32 array.
-        outlier_method: Detection algorithm. One of ``"MedianAbsoluteDeviation"`` or
+        xas_data_3d_input: Shape ``(num_rows, num_channel, total_bunches)`` array.
+        outlier_method: Detection algorithm. One of ``"ScaledMedianAbsoluteDeviation"`` or
             ``"StandardDeviation"``.
-        outlier_threshold: Rejection threshold in units of MAD or σ. Default 1.
+        outlier_threshold: Rejection threshold in standard deviations. ``None`` uses
+            the method's default from ``OUTLIER_THRESHOLD_DEFAULTS`` (3.5 for MAD,
+            3.0 for standard deviation).
+        return_count: If True, also return the number of outlier bunches detected
+            (``(row, bunch)`` positions; each one is replaced in every channel).
 
     Returns:
-        Copy of xas_data_3d_input with outlier rows set to NaN.
+        Copy of xas_data_3d_input with outlier bunches replaced; with
+        ``return_count``, the tuple ``(data, num_outliers)``.
     """
     if outlier_method is None:
-        return xas_data_3d_input
+        return (xas_data_3d_input, 0) if return_count else xas_data_3d_input
 
     xas_data_3d = np.copy(xas_data_3d_input)
 
     background = xas_data_3d[:, 0, :]  # ch0 is background, now has shape (num_rows, num_bunches)
-    # Detect outliers using background channel (channel 0)
-    if outlier_method == "MedianAbsoluteDeviation":
-        mad_threshold = median_abs_deviation(background, axis=1, keepdims=True)
-        outlier_mask = (
-            np.abs(background - np.median(background, axis=1, keepdims=True))
-            > outlier_threshold * mad_threshold
-        )
+    # nan-aware stats: the payload always carries a NaN-padded final bunch
+    deviation = np.abs(background - np.nanmedian(background, axis=1, keepdims=True))
+    if outlier_method == "ScaledMedianAbsoluteDeviation":
+        sigma = MAD_TO_SIGMA * np.nanmedian(deviation, axis=1, keepdims=True)
     elif outlier_method == "StandardDeviation":
-        std_threshold = np.std(background, axis=1, keepdims=True)
-        outlier_mask = (
-            np.abs(background - np.median(background, axis=1, keepdims=True))
-            > outlier_threshold * std_threshold
-        )
+        sigma = np.nanstd(background, axis=1, keepdims=True)
     else:
         raise ValueError(f"Unsupported outlier detection method: {outlier_method}")
+    if outlier_threshold is None:
+        outlier_threshold = OUTLIER_THRESHOLD_DEFAULTS[outlier_method]
+    outlier_mask = deviation > outlier_threshold * sigma
 
-    # Replace outliers with average of neighbors in all channels
-    # usually only one bunch is missing, so we can use the average of neighbors
-    for channel in range(xas_data_3d.shape[1]):    # go through each channel
-        neighbor_up = np.roll(xas_data_3d[:, channel, :], 1, axis=1)
-        neighbor_dn = np.roll(xas_data_3d[:, channel, :], -1, axis=1)
-        xas_data_3d[:, channel, :][outlier_mask] = 0.5 * (
-            neighbor_up[outlier_mask] + neighbor_dn[outlier_mask]
-        )
+    # Nearest good bunch at or before (left) / at or after (right) each position;
+    # -1 / num_bunches mark "none on that side".
+    num_bunches = background.shape[1]
+    good = ~outlier_mask & np.isfinite(xas_data_3d).all(axis=1)
+    bunch_idx = np.arange(num_bunches)
+    rows, cols = np.nonzero(outlier_mask)
+    left = np.maximum.accumulate(np.where(good, bunch_idx, -1), axis=1)[rows, cols]
+    right = np.minimum.accumulate(np.where(good, bunch_idx, num_bunches)[:, ::-1], axis=1)[:, ::-1][rows, cols]
 
+    has_neighbor = (left >= 0) | (right < num_bunches)
+    rows, cols, left, right = rows[has_neighbor], cols[has_neighbor], left[has_neighbor], right[has_neighbor]
+    left = np.where(left < 0, right, left)
+    right = np.where(right >= num_bunches, left, right)
+    span = right - left
+    weight = np.divide(cols - left, span, out=np.zeros(span.shape), where=span > 0)[:, np.newaxis]
+    xas_data_3d[rows, :, cols] = (1 - weight) * xas_data_3d[rows, :, left] + weight * xas_data_3d[rows, :, right]
+
+    if return_count:
+        return xas_data_3d, int(np.count_nonzero(outlier_mask))
     return xas_data_3d
 
 

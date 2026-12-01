@@ -29,11 +29,13 @@ Version is managed by `setuptools_scm` — do not set it manually.
 
 ## Conda environment
 
-Always use `/home/beams/MQICHU/miniforge3/envs/d2602_trxasviewer` when debugging or implementing new features on Linux:
+Always use `/home/beams4/MQICHU/miniforge3/envs/d2610_trxasviewer` (editable install of this `dev/` checkout) when debugging or implementing new features on Linux:
 
 ```bash
-conda activate /home/beams/MQICHU/miniforge3/envs/d2602_trxasviewer
+conda activate /home/beams4/MQICHU/miniforge3/envs/d2610_trxasviewer
 ```
+
+`tests/packaging/` needs the optional `pyinstaller` extra; run `pytest tests/ --ignore=tests/packaging` without it.
 
 
 ## Architecture
@@ -60,7 +62,7 @@ src/trxasviewer/
 │   ├── view/
 │   │   ├── viewer_view.py       # ViewerView(QMainWindow) — widgets only, emits signals
 │   │   ├── viewer.ui            # Qt Designer source
-│   │   ├── generated_ui.py      # Auto-generated — do not edit directly
+│   │   ├── generated_ui.py      # pyside6-uic output + hand-kept `set_tool_tips()` block; regenerate from viewer.ui and re-add header/tooltips
 │   │   ├── widgets.py           # Custom Qt widgets (ROI, SaveOptionsDialog, etc.)
 │   │   └── pg_plot.py           # PyQtGraph kinetics rendering
 │   └── control/
@@ -75,7 +77,9 @@ src/trxasviewer/
 
 ### Data model
 
-Raw data files are SPEC-format text files. Each column is either a metadata column or an XAS payload column encoded as `c{channel}o{orbital}b{bunch}` (parsed by `TRXAS_PATTERN` in `dataset.py`). There are always exactly 3 channels: **ch0 = background**, ch1 and ch2 = sample signals.
+Raw data files are SPEC-format text files. Each column is either a metadata column or an XAS payload column encoded as `c{channel}o{orbital}b{bunch}` (parsed by `TRXAS_PATTERN` in `dataset.py`). There are always exactly 3 channels: **ch0 = background**, ch1 and ch2 = sample signals (two DAQs, e.g. HERFD and total fluorescence yield).
+
+**Signals.** A signal is one background-normalized combination of the sample channels. `signal_method` (kwarg of `get_energy_vs_time`, GUI combo `comboBox_channel2signal_method`) selects which are computed — `"averaged"` → `avg = (ch1+ch2)/2ch0` (historical behaviour), `"separated"` → `ch1/ch0` and `ch2/ch0` only (no `avg`: the two DAQs record different kinds of signal, so their mean is not meaningful). Keys and labels live in `core/constants.py` (`SIGNAL_METHODS`, `SIGNAL_LABELS`). Every result dict carries all processed signals under `results["signals"][key] = {data, diff, kinetics, long_label, short_label}` (`long_label` is the full formula for the signal selector, `short_label` just the channel for axes and legends) and mirrors one of them (`results["primary_signal"]`) at the top-level `data`/`diff`/`kinetics` keys that saving, plotting and the modeler consume; `select_signal(results, key)` re-points that mirror without reprocessing. The raw target always exposes `ch0`, `ch1`, `ch2` as signals.
 
 Two scan types are detected from the `#L` header line:
 - **EXAFS**: energy axis (`Energy` keyword) — kinetics ROI extraction is available
@@ -88,14 +92,18 @@ Two scan types are detected from the `#L` header line:
 1. **Header parse** → determine shape, scan type, column layout
 2. **Load** raw columns via `np.loadtxt` → reshape to `(num_energy, num_channel, total_bunches)`
 3. **`preprocess_xas_data()`** in `array_ops.py`:
-   - Calls `remove_outlier()` (MAD or std-dev based, on background ch0) if enabled
-   - Calls `normalize_by_orbitalmean_and_background()` → returns `norm_data` of shape `(num_rows, total_bunches)`
+   - Calls `remove_outlier()` if enabled: detects outlier bunches on background ch0 (scaled MAD or std-dev, threshold in σ) and replaces them in all channels by interpolating between the nearest good neighbouring bunches
+   - Calls `normalize_signals()` → returns a dict `signal key → (num_rows, total_bunches)` (`xas_data_norm`); the per-bunch factor is the orbital mean of ch0, shared by all signals
 4. **`prepare_binning_matrix()`** (LRU-cached in `utilities.py`): converts bunch index → time bin via a sparse transform matrix
-5. **`subtract_groundstate()`**: bunch-average or orbital-average GS subtraction
-6. **`apply_binning()`**: time-bin the difference map
-7. **`extract_kenetics()`**: average ΔA within each enabled energy ROI
+5. **`subtract_groundstate(data, ...)`**: bunch-average or orbital-average GS subtraction, run once per signal
+6. **`apply_binning()`**: time-bin the difference map (per signal; the binning matrix is cached)
+7. **`extract_kenetics()`**: average ΔA within each enabled energy ROI (per signal)
 
-`TrXASDatasetManager` aggregates multiple `TrXASDataset` files using `safe_mean()` (NaN-aware mean).
+Steps 5–7 skip NaN bunches (e.g. the NaN-padded scan end): the ground state and the ROI average use `nanmean`, and each time bin is the mean of its finite bunches (`_bin_finite_mean`), NaN only when the whole bin is.
+
+`TrXASDatasetManager` aggregates multiple `TrXASDataset` files using `safe_mean()` (NaN-aware mean), signal by signal. Shorter (aborted) scans are padded to the longest one, whose `x_axis` the result takes. The kinetics error bar is the standard error over the scans that have a value at each time point (NaN where fewer than two do), not over the number of files.
+
+**Processing record.** The averaged results also say what went into them. `n_scans` is the number of scans with a value at each averaged point (per signal, mirrored at the top level like `data`/`diff`, and per kinetics ROI); `n_bunches` is the number of finite bunch readings behind each binned point, summed over those scans (`normalized-GS` only; outlier-replaced bunches count, they are interpolated values). `results["provenance"]` holds the package version, `files_used` / `files_skipped` / `skip_reasons` (`flist` stays the list of files *requested*), per-file arrays aligned with `files_used` — `num_outliers`, and `sync_index` / `gs_value` as actually used after clamping (`resolve_groundstate`) — and one-line descriptions of the fixed steps that applied (`PROCESSING_NOTES` in `core/constants.py`). All of it lands in `results.hdf` and `results.npz`; `provenance.json` is the readable copy next to `settings.json` (which stays `analysis_kwargs` only, so it can be fed back as kwargs). The Origin text files and images carry none of it.
 
 ### MVC signal flow
 
@@ -108,12 +116,15 @@ User action (widget)
   → ViewerView.update_image / update_kinetics called
 ```
 
+The view's signal selector (`comboBox_channel_num`) is refilled from `results["signals"]` on every result; choosing another signal only re-renders (`select_signal`), it never reprocesses. The 2D map shows the selected signal; line cuts and kinetics overlay all signals of a normalized target (raw channels are cut individually); because the signals differ in magnitude, the first stays on the main axis and the others are drawn against a twin right (or top, for the vertical cut) axis via `TwinAxis`/`twin_axis()` in `pg_plot.py`, and the exported `kinetics_all_signals` figure uses `twinx()` the same way. Save and the modeler receive `view.selected_results()`.
+
 ### GUI threading
 
 - **AverageWorker**: runs `TrXASDatasetManager.get_energy_vs_time()` in a QThread
 - **CacheWorker**: spawns multiprocessing workers to pre-build NPZ caches
 - **SaveWorker**: writes results to disk in a QThread (keeps GUI responsive)
 - **`_watch_timer`** (2 s): polls for new files and file size changes using `statx(AT_STATX_FORCE_SYNC)` to bypass NFS attribute cache
+- The file tree (mouse selection) shows `DatasetListModel` rows fed from the `FolderIndex` the watch keeps up to date — not `QFileSystemModel`, whose inotify-based updates never see files written by another NFS client (the DAQ host)
 
 ### Caching
 

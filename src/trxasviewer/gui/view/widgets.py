@@ -1,11 +1,13 @@
 # Copyright © UChicago Argonne LLC
 # See LICENSE file for details
+import os
+from datetime import datetime
 from pathlib import Path
 import pandas as pd
 from trxasviewer.gui.control.workers import _SignalLogHandler  # noqa: F401 — re-exported for backward compat
 
 import pyqtgraph as pg
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPointF, Qt, QSortFilterProxyModel, Slot
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPointF, Qt, Slot
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -18,9 +20,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QVBoxLayout,
 )
-
-from trxasviewer.core.file_io import get_scan_type as _get_scan_type
-from trxasviewer.core.dataset import CACHE_PATH
 
 
 class SaveOptionsDialog(QDialog):
@@ -477,11 +476,10 @@ class ParameterTableModel(QAbstractTableModel):
         )
 
 
-def get_human_readable_size(full_path):
+def human_readable_size(size):
     """
-    Get the size of a file in a human-readable format.
+    Format a file size in bytes in a human-readable form.
     """
-    size = Path(full_path).stat().st_size
     if size <= 0:
         return "0 B"
     for unit in ["B", "KB", "MB", "GB", "TB"]:
@@ -491,73 +489,101 @@ def get_human_readable_size(full_path):
     return f"{size:.2f} PB"  # fallback for extremely large files
 
 
-class DatasetFilterModel(QSortFilterProxyModel):
+def _size_mtime(path):
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    return stat.st_size, stat.st_mtime
+
+
+class DatasetListModel(QAbstractTableModel):
+    """The raw folder's dataset files, one row each, for the file tree view.
+
+    Rows come from the controller's folder index, not from QFileSystemModel:
+    that model only learns about new files through inotify, which reports
+    nothing for files another NFS client (the DAQ host) writes, so live scans
+    never appeared. Rows are inserted and removed rather than reset, so the
+    selection survives the folder watch adding scans.
+    """
+
+    HEADERS = ("Name", "Size", "Type", "Date Modified")
+    SORT_ROLE = Qt.UserRole  # raw values, so Size and Date Modified sort numerically
+
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._type_db: dict = {}
-        self._root_path: Path | None = None
+        self._paths: list = []
+        self._types: dict = {}
+        self._stats: dict = {}  # path → (size, mtime), kept current by refresh_stats()
 
-    def update_type_db(self, type_db: dict):
-        self._type_db = type_db
-        self.invalidateRowsFilter()
+    def set_files(self, type_db: dict):
+        """List the exafs/laserd files of ``type_db`` (path → scan type).
 
-    def set_root_path(self, path):
-        """Record the folder shown as the tree view's root.
-
-        Directories are otherwise hidden from the tree (datasets are assumed
-        to live flat inside a folder, no sub-folders), but the root folder
-        itself and its ancestors must still pass the filter — QSortFilterProxyModel
-        needs the whole ancestor chain to be "accepted" to resolve mapFromSource()
-        for the root, otherwise setRootIndex() receives an invalid index and the
-        tree renders empty.
-
-        Rows above the root (e.g. "/", "/scratch") get cached as rejected the
-        first time the tree view queries them — before any folder is selected,
-        `_root_path` is still None so every directory fails the filter. Without
-        invalidating, that stale rejection sticks even after `_root_path` is set
-        here, which is why we force a re-evaluation.
+        Files already listed keep their rows, deleted ones are removed and new
+        ones appended. A list with no file in common (another folder) is reset.
         """
-        self._root_path = Path(path) if path is not None else None
-        self.invalidateRowsFilter()
+        types = {p: t for p, t in type_db.items() if t in ("exafs", "laserd")}
+        if not types.keys() & set(self._paths):
+            self.beginResetModel()
+            self._paths, self._types = list(types), types
+            self._stats = {p: _size_mtime(p) for p in types}
+            self.endResetModel()
+            return
+        self._types = types
+        for row in reversed(range(len(self._paths))):
+            if self._paths[row] not in types:
+                self.beginRemoveRows(QModelIndex(), row, row)
+                del self._stats[self._paths.pop(row)]
+                self.endRemoveRows()
+        listed = set(self._paths)
+        new = [p for p in types if p not in listed]
+        if new:
+            first = len(self._paths)
+            self.beginInsertRows(QModelIndex(), first, first + len(new) - 1)
+            self._paths.extend(new)
+            self._stats.update((p, _size_mtime(p)) for p in new)
+            self.endInsertRows()
 
-    def _is_root_or_ancestor(self, full_path) -> bool:
-        if self._root_path is None:
-            return False
-        p = Path(full_path)
-        return p == self._root_path or p in self._root_path.parents
+    def refresh_stats(self):
+        """Re-read sizes and dates, signalling only rows whose file changed.
 
-    def filterAcceptsRow(self, source_row, source_parent):
-        """Override this method to filter out non-dataset files."""
-        model = self.sourceModel()
-        index = model.index(source_row, 0, source_parent)
+        Usually that is just the scan still being written; signalling every
+        row would make the tree re-measure and re-sort them all.
+        """
+        for row, path in enumerate(self._paths):
+            stat = _size_mtime(path)
+            if stat != self._stats[path]:
+                self._stats[path] = stat
+                self.dataChanged.emit(self.index(row, 1), self.index(row, 3))
 
-        if not index.isValid():
-            return False
-        full_path = model.filePath(index)
-        if Path(full_path).name == CACHE_PATH:
-            return False
-        scan_type = self.get_scan_type(full_path)
-        if scan_type == "directory":
-            return self._is_root_or_ancestor(full_path)
-        return scan_type != "invalid"
+    def file_path(self, row: int) -> str:
+        return self._paths[row]
 
-    def get_scan_type(self, full_path):
-        return self._type_db.get(full_path) or _get_scan_type(full_path)
+    def rowCount(self, parent=None):
+        return 0 if parent is not None and parent.isValid() else len(self._paths)
+
+    def columnCount(self, parent=None):
+        return 0 if parent is not None and parent.isValid() else len(self.HEADERS)
 
     def data(self, index, role=Qt.DisplayRole):
-        if not index.isValid():
+        if not index.isValid() or role not in (Qt.DisplayRole, self.SORT_ROLE):
             return None
-        # Check if the requested column is the "Type" column (column 2 in QFileSystemModel)
-        if index.column() == 2 and role == Qt.DisplayRole:
-            source_index = self.mapToSource(index)
-            full_path = self.sourceModel().filePath(source_index)  # Get full path
-            return self.get_scan_type(full_path)
+        path = self._paths[index.row()]
+        col = index.column()
+        if col == 0:
+            return Path(path).name
+        if col == 2:
+            return self._types[path]
+        if self._stats[path] is None:  # file vanished
+            return None
+        size, mtime = self._stats[path]
+        if col == 1:
+            return size if role == self.SORT_ROLE else human_readable_size(size)
+        if role == self.SORT_ROLE:
+            return mtime
+        return datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M:%S")
 
-        if role == Qt.DisplayRole and index.column() == 1:  # Size column
-            source_index = self.mapToSource(index)
-            full_path = self.sourceModel().filePath(source_index)
-            try:
-                return get_human_readable_size(full_path)
-            except OSError:
-                return 0
-        return super().data(index, role)  # Default behavior
+    def headerData(self, section, orientation, role=Qt.DisplayRole):
+        if role == Qt.DisplayRole and orientation == Qt.Horizontal:
+            return self.HEADERS[section]
+        return None

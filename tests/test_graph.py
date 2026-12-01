@@ -90,13 +90,25 @@ def test_draw_graph_file_output(tmp_path, sequential_adj):
 
 
 def test_is_graphviz_available_true_when_dot_on_path(monkeypatch):
-    monkeypatch.setattr(graph.shutil, "which", lambda name: "/usr/bin/dot")
+    monkeypatch.setattr(graph.shutil, "which", lambda name, path=None: "/usr/bin/dot")
     assert is_graphviz_available() is True
 
 
 def test_is_graphviz_available_false_when_dot_missing(monkeypatch):
-    monkeypatch.setattr(graph.shutil, "which", lambda name: None)
+    monkeypatch.setattr(graph.shutil, "which", lambda name, path=None: None)
     assert is_graphviz_available() is False
+
+
+def test_is_graphviz_available_finds_homebrew_dot_off_path(monkeypatch):
+    """A macOS .app launched from Finder gets launchd's minimal PATH, which
+    lacks Homebrew's bin dir; dot there must still be found and made callable."""
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    monkeypatch.setattr(
+        graph.shutil, "which",
+        lambda name, path=None: "/opt/homebrew/bin/dot" if path == "/opt/homebrew/bin" else None,
+    )
+    assert is_graphviz_available() is True
+    assert graph.os.environ["PATH"].split(graph.os.pathsep)[0] == "/opt/homebrew/bin"
 
 
 @pytest.mark.skipif(not is_graphviz_available(), reason="graphviz 'dot' binary not found on PATH")
@@ -133,3 +145,23 @@ def test_barycenter_reduces_crossings(branchy_adj):
     # Every level should retain exactly its original members after reordering.
     for lvl in range(max_level + 1):
         assert sorted(optimized_order[lvl]) == sorted(by_level[lvl])
+
+
+def test_compute_levels_terminates_on_cycle():
+    """S1 -> S2 <-> S3 -> GS: longest-path relaxation must not loop forever.
+
+    Runs in a subprocess so a regression fails on timeout instead of hanging
+    (and exhausting memory in) the test session.
+    """
+    import subprocess
+    import sys
+
+    code = (
+        "from trxasviewer.core.graph import _compute_levels_and_edges\n"
+        "_, _, by_level, _ = _compute_levels_and_edges("
+        "[[0, 0, 0, 0], [1, 0, 1, 0], [0, 1, 0, 0], [0, 0, 1, 0]])\n"
+        "print(sorted(s for states in by_level.values() for s in states))\n"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == "['GS', 'S1', 'S2', 'S3']"
