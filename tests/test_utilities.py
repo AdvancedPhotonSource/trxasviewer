@@ -44,7 +44,7 @@ def test_remove_outlier_mad_removes_spike():
     data = rng.normal(0, 1, (20, 3, 48)).astype(np.float32)
     # Spike a single bunch in row 10's background channel so MAD detects it
     data[10, 0, 5] = 1e6
-    result = remove_outlier(data, "MedianAbsoluteDeviation", 5.0)
+    result = remove_outlier(data, "ScaledMedianAbsoluteDeviation", 5.0)
     # The spiked bunch should be replaced with neighbor average (not 1e6)
     assert abs(result[10, 0, 5]) < 1e5
 
@@ -98,7 +98,7 @@ def test_remove_outlier_mad_handles_nan_padded_bunch():
     data = rng.normal(0, 1, (20, 3, 48)).astype(np.float32)
     data[:, :, -1] = np.nan
     data[10, 0, 5] = 1e6
-    result = remove_outlier(data, "MedianAbsoluteDeviation", 5.0)
+    result = remove_outlier(data, "ScaledMedianAbsoluteDeviation", 5.0)
     assert abs(result[10, 0, 5]) < 1e5
 
 
@@ -121,7 +121,7 @@ def _ramp_rows(num_bunches=48):
 def test_remove_outlier_interpolates_run_of_consecutive_outliers():
     data = _ramp_rows()
     data[0, :, 5:7] = 1e4  # two adjacent outlier bunches, spiked in every channel
-    result = remove_outlier(data, "MedianAbsoluteDeviation", 4.0)
+    result = remove_outlier(data, "ScaledMedianAbsoluteDeviation", 4.0)
     np.testing.assert_allclose(result[0, :, 5], [105, 205, 305])
     np.testing.assert_allclose(result[0, :, 6], [106, 206, 306])
 
@@ -138,7 +138,7 @@ def test_remove_outlier_fills_from_nearest_finite_bunch_without_wrapping(spike_i
     data = _ramp_rows()
     data[0, :, nan_idx] = np.nan
     data[0, :, spike_idx] = 1e4
-    result = remove_outlier(data, "MedianAbsoluteDeviation", 4.0)
+    result = remove_outlier(data, "ScaledMedianAbsoluteDeviation", 4.0)
     np.testing.assert_allclose(result[0, :, spike_idx], expected_ch0 + np.array([0, 100, 200]))
 
 
@@ -157,7 +157,7 @@ def test_remove_outlier_mad_threshold_is_in_standard_deviations():
     # Bunch 11 sits 0.5 below the median: 5 raw MADs but only 3.4 sigma -> kept.
     # Bunch 30 sits 0.7 above the median: 4.7 sigma -> replaced by its neighbors (9.9).
     data = _alternating_row_with_two_deviants(0.1, 9.5, 10.7)
-    result = remove_outlier(data, "MedianAbsoluteDeviation", 4.0)
+    result = remove_outlier(data, "ScaledMedianAbsoluteDeviation", 4.0)
     assert result[0, 0, 11] == pytest.approx(9.5)
     assert result[0, 0, 30] == pytest.approx(9.9)
 
@@ -166,7 +166,7 @@ def test_remove_outlier_mad_threshold_is_in_standard_deviations():
     "method, spread, low, high, replaced_with",
     [
         # sigma = 0.148: bunch 11 at 3.24 sigma kept (< 3.5), bunch 30 at 3.78 sigma replaced
-        ("MedianAbsoluteDeviation", 0.1, 9.52, 10.56, 9.9),
+        ("ScaledMedianAbsoluteDeviation", 0.1, 9.52, 10.56, 9.9),
         # sigma = 1.257: bunch 11 at 2.78 sigma kept (< 3.0), bunch 30 at 3.34 sigma replaced
         ("StandardDeviation", 1.0, 6.5, 14.2, 9.0),
     ],
@@ -185,3 +185,14 @@ def test_remove_outlier_leaves_row_unchanged_when_every_bunch_is_an_outlier():
     data[0, 0] = np.where(np.arange(48) % 2, 3.0, 1.0)
     result = remove_outlier(data, "StandardDeviation", 0.5)
     np.testing.assert_array_equal(result, data)
+
+
+def test_remove_outlier_reports_the_number_of_bunches_replaced():
+    rng = np.random.default_rng(0)
+    data = rng.normal(0, 1, (20, 3, 48)).astype(np.float32)
+    data[10, 0, 5] = 1e6
+    data[3, 0, 7:9] = -1e6
+    result, count = remove_outlier(data, "ScaledMedianAbsoluteDeviation", 50.0, return_count=True)
+    assert count == 3
+    np.testing.assert_array_equal(result, remove_outlier(data, "ScaledMedianAbsoluteDeviation", 50.0))
+    assert remove_outlier(data, None, return_count=True)[1] == 0

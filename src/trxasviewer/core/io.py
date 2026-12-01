@@ -7,6 +7,8 @@ import numpy as np
 import h5py
 from pathlib import Path
 
+from .utilities import NumpyEncoder
+
 logger = logging.getLogger(__name__)
 
 
@@ -15,6 +17,8 @@ def _write_origin_files(origin_folder, results, suffix=""):
     corner_label = "Energy(keV)/Time(s)" if results["dset_type"] == "EXAFS" else "Delay(s)/Time(s)"
     for key, label in zip(("data", "diff"), ("data_full", "data_diff")):
         temp = results[key]
+        if temp is None:  # "raw" and "normalized" results have no map before subtraction
+            continue
         shape = temp.shape
         data_full = np.zeros(np.array(shape) + 1, dtype=np.float32)
         data_full[1:, 1:] = temp
@@ -71,18 +75,48 @@ def save_as_json(fname, results):
         json.dump(results["analysis_kwargs"], f, indent=4)
 
 
+def save_provenance_json(fname, results):
+    """Save the processing record of a results dict to a JSON file.
+
+    The human-readable counterpart of the ``provenance`` group of the HDF5 file:
+    software version, files used and skipped, and what the processing of each
+    file actually did (see :meth:`TrXASDatasetManager.get_energy_vs_time`).  The
+    settings themselves are in ``settings.json``.
+
+    Args:
+        fname: Destination file path.
+        results: Processed results dict from :class:`TrXASDatasetManager`.
+    """
+    record = {
+        "label": results.get("label"),
+        "created": results.get("created"),
+        "files_requested": [str(f) for f in results.get("flist", [])],
+        **results["provenance"],
+    }
+    with open(fname, "w") as f:
+        json.dump(record, f, indent=4, cls=NumpyEncoder)
+
+
 def save_as_hdf5(fname, results_raw):
     """Save a results dict to an HDF5 file, recursively mirroring its structure.
 
     Dicts become HDF5 groups. Numeric numpy arrays larger than 4 KiB are stored
-    with gzip compression. Object-dtype arrays and lists are stored as UTF-8 string
-    datasets.
+    with gzip compression. Numeric lists (e.g. Manual binning anchors) are stored
+    as numeric datasets; object-dtype arrays and other lists (e.g. ``flist``) as
+    UTF-8 string datasets.
 
     Args:
         fname: Destination ``.hdf`` file path.
         results_raw: Processed results dict from :class:`TrXASDatasetManager`.
     """
     results = results_raw.copy()
+    string_dt = h5py.string_dtype(encoding="utf-8")
+
+    def save_strings(group, key, values, shape=None):
+        # h5py has no conversion from numpy "U" arrays: variable-length strings
+        # must be handed over as an object array.
+        arr = np.array([str(v) for v in values], dtype=object)
+        group.create_dataset(key, data=arr if shape is None else arr.reshape(shape), dtype=string_dt)
 
     def save_recursively(group, data):
         for key, value in data.items():
@@ -93,28 +127,24 @@ def save_as_hdf5(fname, results_raw):
                 save_recursively(subgroup, value)
             else:
                 if isinstance(value, str):
-                    string_dt = h5py.string_dtype(encoding="utf-8")
                     group.create_dataset(key, data=value, dtype=string_dt)
                 elif isinstance(value, (list, tuple)):
-                    # Convert lists to string arrays (e.g. flist, labels)
                     try:
-                        arr = np.array([str(v) for v in value])
-                        string_dt = h5py.string_dtype(encoding="utf-8")
-                        group.create_dataset(key, data=arr, dtype=string_dt)
-                    except Exception:
-                        pass
+                        if value and all(isinstance(v, (int, float, np.number)) for v in value):
+                            group.create_dataset(key, data=np.asarray(value))
+                        else:
+                            save_strings(group, key, value)
+                    except Exception as e:
+                        logger.warning(f"Could not save {key!r} to HDF5: {e}")
                 else:
                     compression = None
                     if isinstance(value, np.ndarray):
                         if value.dtype == object:
-                            # Convert object arrays to UTF-8 string datasets
                             try:
-                                arr = value.astype(str)
-                                string_dt = h5py.string_dtype(encoding="utf-8")
-                                group.create_dataset(key, data=arr, dtype=string_dt)
-                                continue
-                            except Exception:
-                                continue  # skip unconvertible object arrays
+                                save_strings(group, key, value.ravel(), value.shape)
+                            except Exception as e:
+                                logger.warning(f"Could not save {key!r} to HDF5: {e}")
+                            continue
                         value = np.ascontiguousarray(value)
                         compression = "gzip" if value.size > 4096 else None
                     group.create_dataset(key, data=value, compression=compression)
@@ -181,6 +211,8 @@ def save_results_with_progress(results, kwargs, progress=None):
 
     emit("Saving settings…")
     save_as_json(folder / "settings.json", results)
+    if results.get("provenance"):
+        save_provenance_json(folder / "provenance.json", results)
     emit("Saved.")
 
 

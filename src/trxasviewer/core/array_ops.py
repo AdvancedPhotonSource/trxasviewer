@@ -115,7 +115,8 @@ def normalize_by_orbitalmean_and_background(xas_data_3d, shape, num_rows):
     return normalize_signals(xas_data_3d, shape, num_rows, ("avg",))["avg"]
 
 
-def preprocess_xas_data(xas_data_3d, shape, num_rows, signal_method="averaged", **outlier_kwargs):
+def preprocess_xas_data(xas_data_3d, shape, num_rows, signal_method="averaged", return_outlier_count=False,
+                        **outlier_kwargs):
     """Remove outliers from the background channel and normalize XAS data.
 
     Args:
@@ -125,6 +126,8 @@ def preprocess_xas_data(xas_data_3d, shape, num_rows, signal_method="averaged", 
         signal_method: ``"averaged"`` (one signal, ``(ch1+ch2)/2ch0``) or
             ``"separated"`` (``ch1/ch0`` and ``ch2/ch0`` only; the two DAQs
             record different kinds of signal, so no average is formed).
+        return_outlier_count: If True, append the number of outlier bunches
+            detected to the returned tuple.
         **outlier_kwargs: Forwarded to :func:`remove_outlier`
             (``outlier_method``, ``outlier_threshold``).
 
@@ -132,7 +135,8 @@ def preprocess_xas_data(xas_data_3d, shape, num_rows, signal_method="averaged", 
         Tuple of (xas_data_corrected, norm_signals).  xas_data_corrected has the
         same shape as the input with outlier bunches replaced; norm_signals is a
         dict mapping signal key to a ``(num_rows, total_bunches)`` array (see
-        :func:`normalize_signals`).
+        :func:`normalize_signals`).  With ``return_outlier_count`` the tuple is
+        (xas_data_corrected, norm_signals, num_outliers).
     """
     try:
         signal_keys = SIGNAL_METHODS[signal_method]
@@ -140,6 +144,8 @@ def preprocess_xas_data(xas_data_3d, shape, num_rows, signal_method="averaged", 
         raise ValueError(
             f"Unknown signal_method {signal_method!r}; expected one of {tuple(SIGNAL_METHODS)}"
         ) from None
-    xas_data_3d = remove_outlier(xas_data_3d, **outlier_kwargs)
+    xas_data_3d, num_outliers = remove_outlier(xas_data_3d, return_count=True, **outlier_kwargs)
     norm_signals = normalize_signals(xas_data_3d, shape, num_rows, signal_keys)
+    if return_outlier_count:
+        return xas_data_3d, norm_signals, num_outliers
     return xas_data_3d, norm_signals

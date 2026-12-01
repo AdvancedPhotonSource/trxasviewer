@@ -68,3 +68,24 @@ def test_plot_results_combined_kinetics_figure_uses_twin_axis(tmp_path, monkeypa
     assert combined["ROI1_ch1"]["long_label"] == "ROI1 [ch1]"
     assert y_labels == {0: "ch1 (a.u.)", 1: "ch2 (a.u.)"}
     assert set(calls) == {"kinetics", "kinetics_ch1", "kinetics_ch2", "kinetics_all_signals"}
+
+
+def test_plot_results_without_presubtraction_map_or_kinetics(tmp_path, monkeypatch):
+    # "raw" and "normalized" results carry one map (diff) and neither data nor kinetics
+    monkeypatch.setattr(plot_mod, "FIG_TYPES", [".png"])
+    t = np.linspace(0.0, 1e-6, 5)
+    results = {
+        "target": "normalized",
+        "x_axis": {"value": np.linspace(7.0, 7.1, 3), "label": "Energy"},
+        "t_axis": t,
+        "data": None,
+        "diff": 1.0 + np.random.default_rng(0).random((3, t.size)),
+        "kinetics": None,
+    }
+    plot_mod.plot_results(results, folder=tmp_path)
+    assert {p.name for p in tmp_path.iterdir()} == {"data_diff.png"}
+
+    # ground-state-subtracted, but no ROI enabled: both maps, still no kinetics figure
+    plot_mod.plot_results({**results, "target": "normalized-GS", "data": results["diff"], "kinetics": {}},
+                          folder=tmp_path)
+    assert {p.name for p in tmp_path.iterdir()} == {"data_diff.png", "data_full.png"}

@@ -8,9 +8,10 @@ import numpy as np
 import logging
 import datetime
 import traceback
+import warnings
 from .utilities import prepare_binning_matrix
 from .array_ops import preprocess_xas_data, pad_last_dim
-from .constants import RAW_SIGNAL_KEYS, signal_long_label, signal_short_label
+from .constants import PROCESSING_NOTES, RAW_SIGNAL_KEYS, signal_long_label, signal_short_label
 from .file_io import _statx_get_size, is_recently_modified
 
 
@@ -139,16 +140,31 @@ def parse_header(fname):
     return _parse_header_line(header_line, is_double=is_double_length)
 
 
+def _standard_error(values):
+    """Standard error of the mean along axis 0, over the non-NaN entries of each point.
+
+    A point with fewer than two values has no error estimate and is NaN.
+    """
+    count = np.sum(~np.isnan(values), axis=0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # a point that is NaN in every scan
+        std = np.nanstd(values, axis=0)
+    return np.where(count > 1, std / np.sqrt(np.maximum(count, 1)), np.nan)
+
+
 def safe_mean(data_list, compute_kinetics_errorbar=False):
     """Compute the element-wise mean of a list of arrays, ignoring None entries.
 
     Args:
         data_list: List of numpy arrays of identical shape, or None placeholders.
-        compute_kinetics_errorbar: If True, also return the per-element standard
-            deviation across the list. Default False.
+        compute_kinetics_errorbar: If True, ``data_list`` holds kinetics profiles
+            (rows: time, value); the standard error of the value across the list
+            is appended as a third row, and the mean error bar as a function of
+            the number of profiles averaged is returned as well. Default False.
 
     Returns:
-        Mean array if compute_kinetics_errorbar is False; tuple (mean, std) otherwise.
+        Mean array if compute_kinetics_errorbar is False; tuple
+        ``(profile_with_error_row, error_vs_num)`` otherwise.
         Returns None if data_list is empty or contains only None entries.
     """
     if any(item is None for item in data_list):
@@ -181,25 +197,33 @@ def safe_mean(data_list, compute_kinetics_errorbar=False):
         nan_row = np.full(data_avg.shape[1], np.nan)
         if num_dsets < 2:
             return np.vstack([data_avg, nan_row]), None
-        # get the kinetics profile row and compute the error bar
-        # using the standard error of the mean as the error bar
-        errorbar = np.nanstd(data_full[:, 1], axis=0) / np.sqrt(num_dsets)
-        data_avg = np.vstack((data_avg[0], data_avg[1], errorbar))
+        # The error bar is the standard error of the mean. Each time point counts
+        # the scans that have a value there, which is fewer than num_dsets where
+        # a scan was aborted or a bin is empty.
+        data_avg = np.vstack((data_avg[0], data_avg[1], _standard_error(data_full[:, 1])))
 
         # compute errorbar as function of num_dsets
         data_err_num = []
-        data_full = np.nan_to_num(data_full, nan=0.0)
-
         for n in range(2, num_dsets):
-            # compute the normalized error bar and get the mean value
-            error_t = np.nanstd(data_full[:n, 1], axis=0) / np.sqrt(n)
-            # norm_error = error_t / np.abs(np.nanmean(data_full[:n, 1], axis=0))
-            norm_error = error_t / 1.0  # np.abs(np.nanmean(data_full[:n, 1], axis=0))
-            data_err_num.append((n, np.mean(norm_error)))
+            error_t = _standard_error(data_full[:n, 1])
+            if np.isfinite(error_t).any():
+                data_err_num.append((n, np.nanmean(error_t)))
         data_err_num = np.array(data_err_num)
         if data_err_num.size == 0:  # fewer than 3 datasets: no error-vs-N curve
             return data_avg, None
         return data_avg, data_err_num
+
+
+def _sum_padded(arrays):
+    """Element-wise integer sum of arrays whose shapes may differ.
+
+    The arrays are aligned at the origin, as in :func:`safe_mean`; positions an
+    array does not cover add nothing.
+    """
+    total = np.zeros(np.max([a.shape for a in arrays], axis=0), dtype=np.int64)
+    for a in arrays:
+        total[tuple(slice(0, n) for n in a.shape)] += a
+    return total
 
 
 def select_signal(results, key):
@@ -208,8 +232,9 @@ def select_signal(results, key):
     Results produced by :meth:`TrXASDataset.get_energy_vs_time` carry every
     processed signal under ``results["signals"]`` and mirror one of them
     (``results["primary_signal"]``) at the top level ``data``/``diff``/``kinetics``
-    keys, which is what saving, plotting and the kinetic modeler consume.  This
-    re-points that mirror at another signal without reprocessing.
+    keys (and the ``n_scans``/``n_bunches`` counts), which is what saving,
+    plotting and the kinetic modeler consume.  This re-points that mirror at
+    another signal without reprocessing.
 
     When more than one signal is present the ``label`` is suffixed with the key
     (e.g. ``result_setup-full-00178_ch1``) so saves and modeler entries of
@@ -231,6 +256,8 @@ def select_signal(results, key):
     out["data"] = sig["data"]
     out["diff"] = sig["diff"]
     out["kinetics"] = sig["kinetics"]
+    out["n_scans"] = sig.get("n_scans")
+    out["n_bunches"] = sig.get("n_bunches")
     out["primary_signal"] = key
     if len(signals) > 1 and isinstance(results.get("label"), str):
         out["label"] = f"{results['label']}_{key}"
@@ -269,14 +296,24 @@ class TrXASDatasetManager:
                 ``binning_kwargs``, ``kinetics_kwargs``).
 
         Returns:
-            Averaged results dict, or ``None`` if no files could be loaded.
+            Averaged results dict, or ``None`` if no files could be loaded.  On
+            top of the single-dataset keys it records what went into the average:
+            ``n_scans`` (per signal, mirrored at the top level, and per kinetics
+            ROI) is the number of scans with a value at each averaged point,
+            ``n_bunches`` the bunch readings of all those scans, and
+            ``provenance`` lists the software version, the files used and
+            skipped, and the per-file values of
+            :meth:`TrXASDataset.compile_results` as arrays aligned with
+            ``files_used``.  ``flist`` remains the list of files *requested*.
         """
         if len(self.flist) == 0:
             return None, None, None
-        # signal key -> {"data": [...], "diff": [...], "kinetics": {roi: [...]}}
+        # signal key -> {"data": [...], "diff": [...], "n_bunches": [...], "kinetics": {roi: [...]}}
         per_signal = {}
         dset_type = None
         good_results = None
+        x_axis = None
+        files_used, file_provenance, files_skipped, skip_reasons = [], [], [], []
         # Load datasets
         for n, fname in enumerate(self.flist):
             if progress is not None:
@@ -284,20 +321,35 @@ class TrXASDatasetManager:
             dset = create_trxas_dataset(fname, cache_folder=cache_folder)
             if dset is None:
                 logger.error(f"Failed to load dataset from {fname}")
+                files_skipped.append(str(fname))
+                skip_reasons.append("failed to load")
                 continue
 
             logger.debug(f"{dset.num_rows} rows in {fname}")
             if dset_type is None:
                 dset_type = dset.dset_type
             elif dset_type != dset.dset_type:
+                logger.warning(f"Skipping {fname}: {dset.dset_type} scan in a {dset_type} average")
+                files_skipped.append(str(fname))
+                skip_reasons.append(f"{dset.dset_type} scan in a {dset_type} average")
                 continue
             results = dset.get_energy_vs_time(**kwargs)
+            files_used.append(str(fname))
+            file_provenance.append(results["provenance"])
             if good_results is None:
                 good_results = results
+            # safe_mean pads shorter (aborted) scans to the longest one, so the
+            # row axis has to come from that scan, not from the first.
+            if x_axis is None or np.size(results["x_axis"]["value"]) > np.size(x_axis["value"]):
+                x_axis = results["x_axis"]
             for key, sig in results["signals"].items():
-                bucket = per_signal.setdefault(key, {"data": [], "diff": [], "kinetics": {}})
+                bucket = per_signal.setdefault(
+                    key, {"data": [], "diff": [], "n_bunches": [], "kinetics": {}}
+                )
                 bucket["data"].append(sig["data"])
                 bucket["diff"].append(sig["diff"])
+                if sig.get("n_bunches") is not None:
+                    bucket["n_bunches"].append(sig["n_bunches"])
                 if sig["kinetics"]:
                     for roi, value in sig["kinetics"].items():
                         bucket["kinetics"].setdefault(roi, []).append(value["profile"])
@@ -313,16 +365,42 @@ class TrXASDatasetManager:
                 continue
             sig["data"] = safe_mean(bucket["data"])
             sig["diff"] = safe_mean(bucket["diff"])
+            # Counts mirror the averaging: safe_mean skips NaN, binning skips non-finite.
+            sig["n_scans"] = _sum_padded([~np.isnan(d) for d in bucket["diff"]])
+            if bucket["n_bunches"]:
+                sig["n_bunches"] = _sum_padded(bucket["n_bunches"])
             for roi, profiles in bucket["kinetics"].items():
                 profile, err_profile = safe_mean(profiles, compute_kinetics_errorbar=True)
                 sig["kinetics"][roi]["profile"] = {
                     "main": profile,
                     "error": err_profile,
                 }
+                sig["kinetics"][roi]["n_scans"] = _sum_padded([~np.isnan(p[1]) for p in profiles])
         primary = good_results["signals"][good_results["primary_signal"]]
         good_results["data"] = primary["data"]
         good_results["diff"] = primary["diff"]
         good_results["kinetics"] = primary["kinetics"]
+        good_results["n_scans"] = primary["n_scans"]
+        good_results["x_axis"] = x_axis
+        good_results["n_bunches"] = primary.get("n_bunches")
+
+        from trxasviewer import __version__  # deferred: the package imports this module
+
+        notes = ["averaging"]
+        if good_results["target"] != "raw":  # raw channels are neither normalized nor outlier-filtered
+            notes.append("normalization")
+            if (kwargs.get("preprocessing_kwargs") or {}).get("outlier_method") is not None:
+                notes += ["outlier_detection", "outlier_fill"]
+        provenance = {
+            "software": "trxasviewer",
+            "version": __version__,
+            "files_used": files_used,
+            "files_skipped": files_skipped,
+            "skip_reasons": skip_reasons,
+            # one entry per file of files_used
+            **{key: np.array([p[key] for p in file_provenance]) for key in file_provenance[0]},
+            **{step: PROCESSING_NOTES[step] for step in notes},
+        }
 
         good_results.update(
             {
@@ -331,6 +409,7 @@ class TrXASDatasetManager:
                 "analysis_type": "normalized-GS",
                 "analysis_kwargs": kwargs,
                 "created": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "provenance": provenance,
             }
         )
         return good_results
@@ -402,6 +481,24 @@ def create_trxas_cache(fname, cache_folder, skip_recent=True):
         logger.error(f"Failed to load TrXASDataset from {fname}: {e}")
         traceback.print_exc()
         return None
+
+
+def _bin_finite_mean(values, binning_mat):
+    """Bin ``values`` (bunches on axis 1) to the mean of each bin's finite bunches.
+
+    Outlier bunches may have been set to NaN; a bin with no finite bunch (e.g. at
+    the NaN-padded scan end) is NaN. Column 0 of ``binning_mat`` (excluded
+    bunches) is dropped.
+    """
+    finite = np.isfinite(values)
+    with np.errstate(invalid="ignore"):  # 0 / 0 for an all-NaN bin
+        return ((np.where(finite, values, 0) @ binning_mat) / (finite.astype(float) @ binning_mat))[:, 1:]
+
+
+def _bin_finite_count(values, binning_mat):
+    """Number of finite bunches of ``values`` in each bin: what :func:`_bin_finite_mean` averaged."""
+    membership = binning_mat.astype(bool)  # the weights themselves are 1 / bin size
+    return (np.isfinite(values).astype(np.int64) @ membership)[:, 1:]
 
 
 def _preprocessing_equals(a: dict, b: dict) -> bool:
@@ -591,20 +688,22 @@ class TrXASDataset:
         """Preprocess each part and concatenate along the bunch axis.
 
         Returns:
-            Tuple ``(xas_data, norm_signals)`` where norm_signals is a dict mapping
-            signal key to a ``(num_rows, total_bunches)`` array.
+            Tuple ``(xas_data, norm_signals, num_outliers)`` where norm_signals is a
+            dict mapping signal key to a ``(num_rows, total_bunches)`` array and
+            num_outliers the number of outlier bunches replaced.
         """
-        raw_parts, norm_parts = zip(*[
+        raw_parts, norm_parts, outlier_counts = zip(*[
             preprocess_xas_data(part, part_shape, num_rows, signal_method=signal_method,
-                                **preprocessing_kwargs)
+                                return_outlier_count=True, **preprocessing_kwargs)
             for part in xas_parts
         ])
+        num_outliers = sum(outlier_counts)
         if len(raw_parts) == 1:
-            return raw_parts[0], norm_parts[0]
+            return raw_parts[0], norm_parts[0], num_outliers
         norm_signals = {
             key: np.hstack([part[key] for part in norm_parts]) for key in norm_parts[0]
         }
-        return np.concatenate(raw_parts, axis=2), norm_signals
+        return np.concatenate(raw_parts, axis=2), norm_signals, num_outliers
 
     def init_from_file(self, fname, preprocessing_kwargs=None):
         """Parse the raw scan file and run initial preprocessing.
@@ -634,7 +733,7 @@ class TrXASDataset:
         xas_part = self._extract_xas_payload(raw_table, labels_mask, shape)
         self.is_double = is_double
         xas_parts, part_shape, shape = self._split_xas_parts(xas_part, shape, is_double)
-        self.xas_data, self.xas_data_norm = self._preprocess_and_combine(
+        self.xas_data, self.xas_data_norm, self.num_outliers = self._preprocess_and_combine(
             xas_parts, part_shape, self.num_rows, preprocessing_kwargs
         )
         self.curr_preprocessing_kwargs = preprocessing_kwargs
@@ -702,7 +801,7 @@ class TrXASDataset:
                 part_shape = np.array([self.shape[0], self.shape[1] // 2, self.shape[2]])
             else:
                 xas_parts, part_shape = [self.xas_data], self.shape
-            _, self.xas_data_norm = self._preprocess_and_combine(
+            _, self.xas_data_norm, self.num_outliers = self._preprocess_and_combine(
                 xas_parts, part_shape, self.num_rows, preprocessing_kwargs,
                 signal_method=signal_method,
             )
@@ -724,7 +823,9 @@ class TrXASDataset:
                 key: {"data": None, "diff": norm, "kinetics": None}
                 for key, norm in self.xas_data_norm.items()
             }
-            return self.compile_results("normalized", signals, t_axis)
+            return self.compile_results(
+                "normalized", signals, t_axis, provenance={"num_outliers": self.num_outliers}
+            )
         elif target == "normalized-GS":
             if self.dset_type == "LASERD":
                 return self.process_laserd(norm_kwargs, binning_kwargs)
@@ -759,6 +860,24 @@ class TrXASDataset:
         orbital = index // self.shape[2]
         return (orbital, bunch)
 
+    def resolve_groundstate(self, sync_type="bunch", sync_value=1820, gs_method="per_bunch", gs_value=5):
+        """Resolve the sync bunch index and ground-state window actually used.
+
+        Takes the arguments of :meth:`subtract_groundstate`.
+
+        Returns:
+            Tuple ``(sync_index, gs_value)``: the laser bunch index, and gs_value
+            limited to the bunches or orbitals available before it.
+        """
+        sync_index = int(sync_value / self.delta_t_s) if sync_type == "time" else sync_value
+        if gs_method == "orbital-average":
+            available = sync_index // self.shape[2]
+        elif gs_method == "bunch-average":
+            available = sync_index
+        else:
+            raise ValueError(f"Unknown gs_method: {gs_method}")
+        return sync_index, min(gs_value, available)
+
     def subtract_groundstate(
         self,
         data,
@@ -783,60 +902,57 @@ class TrXASDataset:
         """
         num_bunches = self.shape[2]
 
-        if sync_type == "time":
-            sync_index = int(sync_value / self.delta_t_s)
-        else:
-            sync_index = sync_value
+        sync_index, gs_used = self.resolve_groundstate(sync_type, sync_value, gs_method, gs_value)
+        if gs_used < gs_value:
+            unit = "orbitals" if gs_method == "orbital-average" else "bunches"
+            logger.warning(
+                f"gs_value={gs_value} exceeds available {unit} before sync "
+                f"({gs_used}); clamping to {gs_used}"
+            )
+            gs_value = gs_used
 
         if gs_method == "orbital-average":
-            max_gs = sync_index // num_bunches
-            if gs_value > max_gs:
-                logger.warning(
-                    f"gs_value={gs_value} exceeds available orbitals before sync "
-                    f"({max_gs}); clamping to {max_gs}"
-                )
-                gs_value = max_gs
             avg_slice = slice(sync_index - gs_value * num_bunches, sync_index)
             avg_data = data[:, avg_slice].reshape(-1, gs_value, num_bunches)
-            avg_data = np.mean(avg_data, axis=1)  # num_energys * num_bunches
+            avg_data = np.nanmean(avg_data, axis=1)  # num_energys * num_bunches
             offset = (-1 * sync_index) % num_bunches
             cycle_indices = (np.arange(data.shape[1]) + offset) % num_bunches
             assert cycle_indices[sync_index] == 0, "sync_index not aligned"
             diff = data - avg_data[:, cycle_indices]
 
-        elif gs_method == "bunch-average":
-            if gs_value > sync_index:
-                logger.warning(
-                    f"gs_value={gs_value} exceeds available bunches before sync "
-                    f"({sync_index}); clamping to {sync_index}"
-                )
-                gs_value = sync_index
+        else:  # "bunch-average"; resolve_groundstate rejected anything else
             avg_slice = slice(sync_index - gs_value, sync_index)
-            avg_data = np.mean(data[:, avg_slice], axis=1)
+            avg_data = np.nanmean(data[:, avg_slice], axis=1)
             diff = data - avg_data.reshape(-1, 1)
-        else:
-            raise ValueError(f"Unknown gs_method: {gs_method}")
 
         return data, diff, sync_index
 
-    def compile_results(self, target, signals, t_axis, primary=None):
+    def compile_results(self, target, signals, t_axis, primary=None, provenance=None):
         """Assemble a standardized results dict from per-signal processed arrays.
 
         Args:
             target: ``"raw"``, ``"normalized"`` or ``"normalized-GS"``.
             signals: Ordered dict mapping signal key to a dict with keys
-                ``data``, ``diff`` and ``kinetics``.  ``long_label`` (full
-                formula, for the signal selector) and ``short_label`` (just the
-                channel, for axes and legends) are added here for display.
+                ``data``, ``diff`` and ``kinetics``, plus ``n_bunches`` (finite
+                bunches averaged into each point) when the signal was binned.
+                ``long_label`` (full formula, for the signal selector) and
+                ``short_label`` (just the channel, for axes and legends) are
+                added here for display.
             t_axis: Shared time axis (seconds).
             primary: Signal key mirrored at the top level (``data``, ``diff``,
-                ``kinetics``); defaults to the first signal (``avg`` for
-                ``signal_method="averaged"``, ``ch1`` for ``"separated"``).
+                ``kinetics``, ``n_bunches``); defaults to the first signal
+                (``avg`` for ``signal_method="averaged"``, ``ch1`` for
+                ``"separated"``).
+            provenance: What the processing of this file actually did, where the
+                settings alone do not tell: ``num_outliers`` (bunches replaced),
+                ``sync_index`` and ``gs_value`` (as used, after clamping).  Empty
+                for ``"raw"``, which applies none of it.
 
         Returns:
             Dict with keys: ``target``, ``data``, ``diff``, ``kinetics``,
-            ``signals``, ``primary_signal``, ``t_axis``, ``x_axis``,
-            ``bunch_mode``, ``delta_t_s``, ``shape``, ``dset_type``.
+            ``n_bunches``, ``signals``, ``primary_signal``, ``t_axis``,
+            ``x_axis``, ``bunch_mode``, ``delta_t_s``, ``shape``, ``dset_type``,
+            ``provenance``.
         """
         if self.dset_type == "EXAFS":
             x_axis = {"value": self.energy, "label": "Energy", "unit": "keV"}
@@ -856,6 +972,7 @@ class TrXASDataset:
             "data": prim["data"],
             "diff": prim["diff"],
             "kinetics": prim["kinetics"],
+            "n_bunches": prim.get("n_bunches"),
             "signals": signals,
             "primary_signal": primary,
             "t_axis": t_axis,
@@ -864,6 +981,7 @@ class TrXASDataset:
             "delta_t_s": self.delta_t_s,
             "shape": self.shape,
             "dset_type": self.dset_type,
+            "provenance": dict(provenance or {}),
         }
         return results
 
@@ -885,13 +1003,36 @@ class TrXASDataset:
             size, sync_index, **binning_kwargs
         )
         # diff is always 2d
-        b_data = (data @ binning_mat)[:, 1:]
-        b_diff = (diff @ binning_mat)[:, 1:]
+        b_data = _bin_finite_mean(data, binning_mat)
+        b_diff = _bin_finite_mean(diff, binning_mat)
         if t_axis_raw.ndim == 1:
             t_axis = (t_axis_raw @ binning_mat)[1:]
         else:
             t_axis = (t_axis_raw @ binning_mat)[:, 1:]
         return b_data, b_diff, t_axis, nobin_laserd_idx
+
+    def count_binned_bunches(self, diff, sync_index, **binning_kwargs):
+        """Count the finite bunches :meth:`apply_binning` averages into each point.
+
+        Args:
+            diff: Unbinned difference signal of shape ``(num_rows, total_bunches)``.
+            sync_index: Resolved laser bunch index.
+            **binning_kwargs: Forwarded to :func:`prepare_binning_matrix`.
+
+        Returns:
+            Integer array with the shape of the binned difference map.
+        """
+        binning_mat, _ = prepare_binning_matrix(diff.shape[1], sync_index, **binning_kwargs)
+        return _bin_finite_count(diff, binning_mat)
+
+    def _groundstate_provenance(self, norm_kwargs):
+        """Provenance entries of a normalized-GS result (see :meth:`compile_results`)."""
+        sync_index, gs_value = self.resolve_groundstate(**norm_kwargs)
+        return {
+            "num_outliers": self.num_outliers,
+            "sync_index": int(sync_index),
+            "gs_value": int(gs_value),
+        }
 
     def extract_single_kinetics(
         self, avg, t_axis, center_energy, delta_energy, label, enabled=True
@@ -918,7 +1059,10 @@ class TrXASDataset:
         if np.sum(slected) == 0:
             kinetics_profile = np.stack([t_axis, np.zeros_like(t_axis)])
         else:
-            kinetics_profile = np.stack([t_axis, avg[slected].mean(axis=0)])
+            # nanmean: an all-NaN time bin (NaN-padded scan end) stays NaN, silently
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                kinetics_profile = np.stack([t_axis, np.nanmean(avg[slected], axis=0)])
 
         single_result = {
             "profile": kinetics_profile,
@@ -973,8 +1117,11 @@ class TrXASDataset:
                 data, diff, t_axis_raw, sync_index, **binning_kwargs
             )
             kinetics = self.extract_kenetics(b_diff, t_axis, kinetics_kwargs)
-            signals[key] = {"data": b_data, "diff": b_diff, "kinetics": kinetics}
-        return self.compile_results("normalized-GS", signals, t_axis)
+            n_bunches = self.count_binned_bunches(diff, sync_index, **binning_kwargs)
+            signals[key] = {"data": b_data, "diff": b_diff, "kinetics": kinetics, "n_bunches": n_bunches}
+        return self.compile_results(
+            "normalized-GS", signals, t_axis, provenance=self._groundstate_provenance(norm_kwargs)
+        )
 
     def process_laserd(
         self,
@@ -1024,8 +1171,13 @@ class TrXASDataset:
                 "profile": profile,
                 "long_label": "Laser Delay",
             }
-            signals[key] = {"data": b_data, "diff": b_diff, "kinetics": {"laserd": kinetics}}
-        return self.compile_results("normalized-GS", signals, t_axis)
+            n_bunches = self.count_binned_bunches(diff, sync_index, **binning_kwargs)
+            signals[key] = {
+                "data": b_data, "diff": b_diff, "kinetics": {"laserd": kinetics}, "n_bunches": n_bunches,
+            }
+        return self.compile_results(
+            "normalized-GS", signals, t_axis, provenance=self._groundstate_provenance(norm_kwargs)
+        )
 
 
 if __name__ == "__main__":

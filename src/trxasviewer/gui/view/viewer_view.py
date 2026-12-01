@@ -625,8 +625,8 @@ class ViewerView(QMainWindow, Ui_MainWindow):
         )
         self.comboBox_outlier_method.setToolTip(
             "Algorithm for detecting outlier shots:\n"
-            "  MedianAbsoluteDeviation — robust; better for skewed distributions\n"
-            "  StandardDeviation       — assumes Gaussian noise"
+            "  ScaledMedianAbsoluteDeviation — robust; σ estimated as 1.4826 × MAD\n"
+            "  StandardDeviation             — assumes Gaussian noise"
         )
         self.doubleSpinBox_outlier_threshold.setToolTip(
             "Detection threshold in standard deviations (for MAD, σ = 1.4826 × MAD).\n"

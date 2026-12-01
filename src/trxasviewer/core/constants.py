@@ -48,6 +48,16 @@ def signal_short_label(key):
 # Default outlier-rejection threshold, in standard deviations, for each
 # ``outlier_method`` of :func:`~trxasviewer.core.utilities.remove_outlier`.
 OUTLIER_THRESHOLD_DEFAULTS = {
-    "MedianAbsoluteDeviation": 3.5,
+    "ScaledMedianAbsoluteDeviation": 3.5,
     "StandardDeviation": 3.0,
+}
+
+# Fixed steps of the pipeline that no setting describes.  The ones that applied
+# are saved with the averaged results (``results["provenance"]``), next to the
+# settings that were chosen.
+PROCESSING_NOTES = {
+    "averaging": "NaN-aware mean over scans; within a scan, a time bin is the mean of its finite bunches",
+    "normalization": "sample channel(s) divided by ch0 averaged over all orbitals at the same bunch position",
+    "outlier_detection": "ch0, row by row: deviation from the row median above outlier_threshold sigma",
+    "outlier_fill": "all channels: linear interpolation between the nearest good bunches of the same row",
 }

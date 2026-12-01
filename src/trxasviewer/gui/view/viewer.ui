@@ -933,7 +933,7 @@
                 </property>
                 <item>
                  <property name="text">
-                  <string>MedianAbsoluteDeviation</string>
+                  <string>ScaledMedianAbsoluteDeviation</string>
                  </property>
                 </item>
                 <item>
@@ -946,7 +946,7 @@
               <item row="1" column="0">
                <widget class="QCheckBox" name="checkBox_outlier">
                 <property name="text">
-                 <string>Remove bunch outlier</string>
+                 <string>Fix bunch outliers</string>
                 </property>
                 <property name="checked">
                  <bool>true</bool>

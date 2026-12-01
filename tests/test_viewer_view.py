@@ -133,7 +133,7 @@ def test_outlier_threshold_starts_at_the_selected_methods_default(view):
 
 
 def test_switching_outlier_method_resets_threshold_to_its_default(view):
-    view.comboBox_outlier_method.setCurrentText("MedianAbsoluteDeviation")
+    view.comboBox_outlier_method.setCurrentText("ScaledMedianAbsoluteDeviation")
     assert view.doubleSpinBox_outlier_threshold.value() == pytest.approx(3.5)
 
     view.doubleSpinBox_outlier_threshold.setValue(5.0)

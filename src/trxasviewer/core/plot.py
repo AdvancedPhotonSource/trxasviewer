@@ -123,11 +123,16 @@ def _plot_signal_results(folder, results, suffix=""):
     """Write the 2-D maps and kinetics figure of the top-level arrays of ``results``."""
     x_axis = results["x_axis"]
     t_axis = results["t_axis"]
-    plot_2d_scan(folder / f"data_full{suffix}", results["data"], x_axis, t_axis)
+    # Only a ground-state-subtracted result has the map before subtraction and a
+    # difference map (centred on zero); "raw" and "normalized" hold a single map.
+    is_difference = results.get("target", "normalized-GS") == "normalized-GS"
+    if results["data"] is not None:
+        plot_2d_scan(folder / f"data_full{suffix}", results["data"], x_axis, t_axis)
     plot_2d_scan(
-        folder / f"data_diff{suffix}", results["diff"], x_axis, t_axis, force_symmetry=True
+        folder / f"data_diff{suffix}", results["diff"], x_axis, t_axis, force_symmetry=is_difference
     )
-    plot_kinetics(folder / f"kinetics{suffix}", results["kinetics"])
+    if results["kinetics"]:  # none without an enabled ROI or below normalized-GS
+        plot_kinetics(folder / f"kinetics{suffix}", results["kinetics"])
 
 
 def plot_2d_scan(save_name, diff, x_axis_obj, t_axis, title=None, force_symmetry=False):

@@ -29,7 +29,9 @@ Features
   kinetics for direct comparison
 * Kinetics extraction: up to four user-defined energy ROIs with interactive
   drag handles on the 2-D map, ±1σ error bars from scan-to-scan variance
-* Outlier removal: median absolute deviation (MAD) or standard deviation
+* Outlier fixing: outlier bunches detected on the background channel by scaled
+  median absolute deviation or standard deviation, then interpolated from the
+  neighbouring bunches
 * Multiple output formats: NumPy NPZ, HDF5, OriginLab CSV, PNG/PDF plots
 * Background saving thread — GUI stays responsive during export
 

@@ -211,11 +211,12 @@ def format_time(input_time, as_string=True):
         return input_time, "s", scale
 
 
-def remove_outlier(xas_data_3d_input, outlier_method="MedianAbsoluteDeviation", outlier_threshold=None):
+def remove_outlier(xas_data_3d_input, outlier_method="ScaledMedianAbsoluteDeviation", outlier_threshold=None,
+                   return_count=False):
     """Replace outlier bunches, detected on the background channel (ch0), in all channels.
 
     A bunch is an outlier when its ch0 value deviates from the row's median by more
-    than ``outlier_threshold`` standard deviations. ``"MedianAbsoluteDeviation"``
+    than ``outlier_threshold`` standard deviations. ``"ScaledMedianAbsoluteDeviation"``
     estimates σ robustly as 1.4826 × MAD (exact for Gaussian noise);
     ``"StandardDeviation"`` uses the row's standard deviation.
 
@@ -227,24 +228,27 @@ def remove_outlier(xas_data_3d_input, outlier_method="MedianAbsoluteDeviation", 
 
     Args:
         xas_data_3d_input: Shape ``(num_rows, num_channel, total_bunches)`` array.
-        outlier_method: Detection algorithm. One of ``"MedianAbsoluteDeviation"`` or
+        outlier_method: Detection algorithm. One of ``"ScaledMedianAbsoluteDeviation"`` or
             ``"StandardDeviation"``.
         outlier_threshold: Rejection threshold in standard deviations. ``None`` uses
             the method's default from ``OUTLIER_THRESHOLD_DEFAULTS`` (3.5 for MAD,
             3.0 for standard deviation).
+        return_count: If True, also return the number of outlier bunches detected
+            (``(row, bunch)`` positions; each one is replaced in every channel).
 
     Returns:
-        Copy of xas_data_3d_input with outlier bunches replaced.
+        Copy of xas_data_3d_input with outlier bunches replaced; with
+        ``return_count``, the tuple ``(data, num_outliers)``.
     """
     if outlier_method is None:
-        return xas_data_3d_input
+        return (xas_data_3d_input, 0) if return_count else xas_data_3d_input
 
     xas_data_3d = np.copy(xas_data_3d_input)
 
     background = xas_data_3d[:, 0, :]  # ch0 is background, now has shape (num_rows, num_bunches)
     # nan-aware stats: the payload always carries a NaN-padded final bunch
     deviation = np.abs(background - np.nanmedian(background, axis=1, keepdims=True))
-    if outlier_method == "MedianAbsoluteDeviation":
+    if outlier_method == "ScaledMedianAbsoluteDeviation":
         sigma = MAD_TO_SIGMA * np.nanmedian(deviation, axis=1, keepdims=True)
     elif outlier_method == "StandardDeviation":
         sigma = np.nanstd(background, axis=1, keepdims=True)
@@ -271,6 +275,8 @@ def remove_outlier(xas_data_3d_input, outlier_method="MedianAbsoluteDeviation", 
     weight = np.divide(cols - left, span, out=np.zeros(span.shape), where=span > 0)[:, np.newaxis]
     xas_data_3d[rows, :, cols] = (1 - weight) * xas_data_3d[rows, :, left] + weight * xas_data_3d[rows, :, right]
 
+    if return_count:
+        return xas_data_3d, int(np.count_nonzero(outlier_mask))
     return xas_data_3d
 
 

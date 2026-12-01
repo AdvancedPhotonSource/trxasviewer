@@ -74,5 +74,5 @@ def test_preprocess_with_outlier_mad(synthetic_xas_3d, synthetic_shape):
     data = synthetic_xas_3d.copy()
     data[5, 0, :] = 1e6  # extreme outlier in background channel
     xas, norm = preprocess_xas_data(data, synthetic_shape, data.shape[0],
-                                     outlier_method="MedianAbsoluteDeviation", outlier_threshold=5.0)
+                                     outlier_method="ScaledMedianAbsoluteDeviation", outlier_threshold=5.0)
     assert xas.shape == data.shape

@@ -92,14 +92,18 @@ Two scan types are detected from the `#L` header line:
 1. **Header parse** → determine shape, scan type, column layout
 2. **Load** raw columns via `np.loadtxt` → reshape to `(num_energy, num_channel, total_bunches)`
 3. **`preprocess_xas_data()`** in `array_ops.py`:
-   - Calls `remove_outlier()` (MAD or std-dev based, on background ch0) if enabled
+   - Calls `remove_outlier()` if enabled: detects outlier bunches on background ch0 (scaled MAD or std-dev, threshold in σ) and replaces them in all channels by interpolating between the nearest good neighbouring bunches
    - Calls `normalize_signals()` → returns a dict `signal key → (num_rows, total_bunches)` (`xas_data_norm`); the per-bunch factor is the orbital mean of ch0, shared by all signals
 4. **`prepare_binning_matrix()`** (LRU-cached in `utilities.py`): converts bunch index → time bin via a sparse transform matrix
 5. **`subtract_groundstate(data, ...)`**: bunch-average or orbital-average GS subtraction, run once per signal
 6. **`apply_binning()`**: time-bin the difference map (per signal; the binning matrix is cached)
 7. **`extract_kenetics()`**: average ΔA within each enabled energy ROI (per signal)
 
-`TrXASDatasetManager` aggregates multiple `TrXASDataset` files using `safe_mean()` (NaN-aware mean), signal by signal.
+Steps 5–7 skip NaN bunches (e.g. the NaN-padded scan end): the ground state and the ROI average use `nanmean`, and each time bin is the mean of its finite bunches (`_bin_finite_mean`), NaN only when the whole bin is.
+
+`TrXASDatasetManager` aggregates multiple `TrXASDataset` files using `safe_mean()` (NaN-aware mean), signal by signal. Shorter (aborted) scans are padded to the longest one, whose `x_axis` the result takes. The kinetics error bar is the standard error over the scans that have a value at each time point (NaN where fewer than two do), not over the number of files.
+
+**Processing record.** The averaged results also say what went into them. `n_scans` is the number of scans with a value at each averaged point (per signal, mirrored at the top level like `data`/`diff`, and per kinetics ROI); `n_bunches` is the number of finite bunch readings behind each binned point, summed over those scans (`normalized-GS` only; outlier-replaced bunches count, they are interpolated values). `results["provenance"]` holds the package version, `files_used` / `files_skipped` / `skip_reasons` (`flist` stays the list of files *requested*), per-file arrays aligned with `files_used` — `num_outliers`, and `sync_index` / `gs_value` as actually used after clamping (`resolve_groundstate`) — and one-line descriptions of the fixed steps that applied (`PROCESSING_NOTES` in `core/constants.py`). All of it lands in `results.hdf` and `results.npz`; `provenance.json` is the readable copy next to `settings.json` (which stays `analysis_kwargs` only, so it can be fed back as kwargs). The Origin text files and images carry none of it.
 
 ### MVC signal flow
 

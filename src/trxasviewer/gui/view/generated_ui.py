@@ -967,10 +967,10 @@ class Ui_MainWindow(object):
         self.pushButton_select_savefname.setText(QCoreApplication.translate("MainWindow", u"Save", None))
         self.groupBox_3.setTitle(QCoreApplication.translate("MainWindow", u"Preprocessing", None))
         self.label_6.setText(QCoreApplication.translate("MainWindow", u"Method:", None))
-        self.comboBox_outlier_method.setItemText(0, QCoreApplication.translate("MainWindow", u"MedianAbsoluteDeviation", None))
+        self.comboBox_outlier_method.setItemText(0, QCoreApplication.translate("MainWindow", u"ScaledMedianAbsoluteDeviation", None))
         self.comboBox_outlier_method.setItemText(1, QCoreApplication.translate("MainWindow", u"StandardDeviation", None))
 
-        self.checkBox_outlier.setText(QCoreApplication.translate("MainWindow", u"Remove bunch outlier", None))
+        self.checkBox_outlier.setText(QCoreApplication.translate("MainWindow", u"Fix bunch outliers", None))
         self.label_13.setText(QCoreApplication.translate("MainWindow", u"Threshold:", None))
         self.label_14.setText(QCoreApplication.translate("MainWindow", u"Channel-Signal:", None))
         self.comboBox_channel2signal_method.setItemText(0, QCoreApplication.translate("MainWindow", u"Averaged Signal: s = (ch1 + ch2) / (2ch0)", None))
@@ -1038,7 +1038,7 @@ class Ui_MainWindow(object):
         # Preprocessing
         self.checkBox_outlier.setToolTip(u"Detect and replace outlier bunches in the background channel before normalization.")
         self.comboBox_channel2signal_method.setToolTip(u"How the two sample channels become the signal: one averaged signal (ch1+ch2)/2ch0, or ch1/ch0 and ch2/ch0 kept separate (no average, since the two DAQs record different kinds of signal) and overlaid on twin axes so they can be compared.")
-        self.comboBox_outlier_method.setToolTip(u"Outlier detection statistic: Median Absolute Deviation or Standard Deviation.")
+        self.comboBox_outlier_method.setToolTip(u"Outlier detection statistic: scaled Median Absolute Deviation (1.4826 \u00d7 MAD) or Standard Deviation.")
         self.doubleSpinBox_outlier_threshold.setToolTip(u"Number of standard deviations (for MAD, \u03c3 = 1.4826 \u00d7 MAD) beyond which a bunch is flagged as an outlier.")
 
         # Ground State Normalization and Binning
