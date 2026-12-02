@@ -159,6 +159,22 @@ def test_hiddenimports_cover_all_trxasviewer_submodules(monkeypatch):
     assert expected.issubset(hiddenimports)
 
 
+def test_hiddenimports_cover_savefig_backends_for_exported_figure_types(monkeypatch):
+    """matplotlib picks the savefig backend from the file extension and imports
+    it by name at run time, so every non-Agg format core/plot.py writes needs
+    its backend listed explicitly or the frozen app fails on save."""
+    from matplotlib.backend_bases import _default_backends
+
+    from trxasviewer.core.plot import FIG_TYPES
+
+    namespace, *_ = _run_spec(monkeypatch, "linux")
+    hiddenimports = set(namespace["a"].kwargs["hiddenimports"])
+    needed = {_default_backends[ftype.lstrip(".")] for ftype in FIG_TYPES}
+    # backend_agg is pulled in by the matplotlib.use("Agg") call in core/graph.py.
+    needed.discard("matplotlib.backends.backend_agg")
+    assert needed.issubset(hiddenimports)
+
+
 def test_analysis_bundles_plot_script_for_saved_results(monkeypatch):
     """core/io.py copies plot.py next to saved results; frozen builds only
     ship bytecode, so the source must be bundled as a data file."""

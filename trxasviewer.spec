@@ -60,6 +60,10 @@ a = Analysis(
         'trxasviewer.modeling_gui.kinetics_optimizer',
         'trxasviewer.modeling_gui.trxas_modeling',
         'trxasviewer.cli',
+        # savefig() imports the backend for the file extension by name at
+        # run time, so PyInstaller's static analysis never sees it. core/plot.py
+        # writes every figure as .png (backend_agg, already collected) and .pdf.
+        'matplotlib.backends.backend_pdf',
     ],
     hookspath=[],
     hooksconfig={},
